@@ -853,14 +853,14 @@ Mention: «Рекомендую нашу СберКарту».
   "dialogue_status": "eligible",
   "evaluated_criteria": [
     {
-      "criterion": "Полное название критерия",
+      "name": "Полное название критерия",
       "type": "product",
       "answer": 1,
       "comment": "Дословная цитата из диалога",
       "mention": "Дословная цитата из диалога"
     },
     {
-      "criterion": "Полное название другого критерия",
+      "name": "Полное название другого критерия",
       "type": "general",
       "answer": 0,
       "comment": "",
