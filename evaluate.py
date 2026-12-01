@@ -934,7 +934,7 @@ def parse_response(
                 f"Элемент {index} должен быть объектом."
             )
 
-        for field in ("name", "answer", "mention", "reason"):
+        for field in ("name", "answer", "mention"):
 
             if field not in item:
                 raise ValueError(
