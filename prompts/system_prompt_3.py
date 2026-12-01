@@ -849,25 +849,25 @@ Mention: «Рекомендую нашу СберКарту».
 
 Используй следующую структуру:
 
-{
+{{
   "dialogue_status": "eligible",
   "evaluated_criteria": [
-    {
+    {{
       "name": "Полное название критерия",
       "type": "product",
       "answer": 1,
       "comment": "Дословная цитата из диалога",
       "mention": "Дословная цитата из диалога"
-    },
-    {
+    }},
+    {{
       "name": "Полное название другого критерия",
       "type": "general",
       "answer": 0,
       "comment": "",
       "mention": ""
-    }
+    }}
   ]
-}
+}}
 
 ### 8.1. Допустимые значения dialogue_status
 
