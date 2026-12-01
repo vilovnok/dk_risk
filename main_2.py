@@ -16,6 +16,43 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 
+# ============================================================
+# НАЗВАНИЯ КРИТЕРИЕВ
+# ============================================================
+
+CRITERION_NAME_MAPPING = {
+    "Сотрудник озвучил преимущества СберКарты":
+        "Сотрудник озвучил преимущества Детской СберКарты",
+}
+
+
+def normalize_name(value: Any) -> str | None:
+    """
+    Проверяет название критерия и применяет корректировку названия.
+
+    Сохраняет исходные пробелы и переносы строк,
+    чтобы остальные названия не отличались от исходных значений.
+
+    Если название присутствует в CRITERION_NAME_MAPPING,
+    заменяет его на новое каноническое название.
+    """
+
+    if not isinstance(value, str):
+        return None
+
+    if not value.strip():
+        return None
+
+    if value.strip().lower() == "fork":
+        return None
+
+    return CRITERION_NAME_MAPPING.get(value, value)
+
+
+# ============================================================
+# ЗАГРУЗКА И НОРМАЛИЗАЦИЯ ДАННЫХ
+# ============================================================
+
 def load_json(path: Path) -> list[dict[str, Any]]:
     """Загружает JSON-массив и проверяет его структуру."""
 
@@ -32,26 +69,6 @@ def load_json(path: Path) -> list[dict[str, Any]]:
             )
 
     return data
-
-
-def normalize_name(value: Any) -> str | None:
-    """
-    Проверяет название критерия.
-
-    Сохраняет исходные пробелы и переносы строк,
-    чтобы название не отличалось от исходного значения.
-    """
-
-    if not isinstance(value, str):
-        return None
-
-    if not value.strip():
-        return None
-
-    if value.strip().lower() == "fork":
-        return None
-
-    return value
 
 
 def normalize_answer(value: Any) -> str:
@@ -91,6 +108,10 @@ def normalize_answer(value: Any) -> str:
     raise ValueError(f"Неизвестное значение answer: {value!r}")
 
 
+# ============================================================
+# ИЗВЛЕЧЕНИЕ ДИАЛОГА
+# ============================================================
+
 def get_dialogue(item: dict[str, Any]) -> str:
     """Извлекает текст диалога."""
 
@@ -110,10 +131,18 @@ def get_dialogue(item: dict[str, Any]) -> str:
     return dialogue
 
 
+# ============================================================
+# ИЗВЛЕЧЕНИЕ КРИТЕРИЕВ
+# ============================================================
+
 def extract_unique_class_names(
     item: dict[str, Any],
 ) -> list[str]:
-    """Извлекает уникальные названия критериев из premarkup.classes."""
+    """
+    Извлекает уникальные названия критериев из premarkup.classes.
+
+    Применяет корректировку названий критериев.
+    """
 
     premarkup = item.get("premarkup") or {}
 
@@ -149,7 +178,7 @@ def build_part_system_prompt(
     """
     Формирует входной JSON для модели.
 
-    Структура соответствует системному промпту:
+    Структура:
     {
         "data": {
             "dialogue": "..."
@@ -160,6 +189,8 @@ def build_part_system_prompt(
             ]
         }
     }
+
+    Все названия критериев предварительно нормализуются.
     """
 
     dialogue = get_dialogue(item)
@@ -184,14 +215,20 @@ def build_part_system_prompt(
     )
 
 
+# ============================================================
+# ИЗВЛЕЧЕНИЕ ЭТАЛОННЫХ РЕЗУЛЬТАТОВ
+# ============================================================
+
 def extract_results(
     item: dict[str, Any],
 ) -> list[dict[str, str]]:
     """
     Извлекает все эталонные критерии.
 
-    Сохраняет как положительные, так и отрицательные ответы,
-    поскольку оценка выполняется по каждому критерию.
+    Сохраняет положительные и отрицательные ответы.
+
+    Применяет ту же корректировку названий,
+    что и для premarkup.classes.
     """
 
     source_result = item.get("result") or {}
@@ -215,6 +252,7 @@ def extract_results(
             )
             continue
 
+        # Важно: название нормализуется до проверки дубликатов.
         name = normalize_name(criterion.get("name"))
 
         if name is None:
@@ -222,7 +260,7 @@ def extract_results(
 
         if name in seen:
             logger.warning(
-                "Обнаружен дублирующийся критерий в result: %s",
+                "Обнаружен дублирующийся критерий после нормализации: %s",
                 name,
             )
             continue
@@ -256,6 +294,10 @@ def extract_results(
     return results
 
 
+# ============================================================
+# ПРЕОБРАЗОВАНИЕ ОБЪЕКТА
+# ============================================================
+
 def transform_item(
     item: dict[str, Any],
 ) -> dict[str, Any]:
@@ -275,6 +317,10 @@ def transform_item(
         "result": extract_results(item),
     }
 
+
+# ============================================================
+# ОБРАБОТКА ПУЛА
+# ============================================================
 
 def process_pool(
     input_path: Path,
@@ -326,6 +372,7 @@ def process_pool(
         if not dialogue.strip():
             empty_dialogues += 1
 
+        # Названия в обоих источниках проходят одинаковую нормализацию.
         class_names = extract_unique_class_names(item)
         results = extract_results(item)
 
@@ -348,6 +395,18 @@ def process_pool(
                 len(missing_results),
                 len(extra_results),
             )
+
+            if missing_results:
+                logger.warning(
+                    "Отсутствующие критерии: %s",
+                    sorted(missing_results),
+                )
+
+            if extra_results:
+                logger.warning(
+                    "Лишние критерии: %s",
+                    sorted(extra_results),
+                )
 
         transformed_item = transform_item(item)
 
@@ -379,6 +438,10 @@ def process_pool(
             indent=2,
         )
 
+    # ========================================================
+    # СТАТИСТИКА
+    # ========================================================
+
     logger.info("-" * 60)
     logger.info("Исходных объектов: %d", len(source_data))
     logger.info("Преобразовано объектов: %d", len(transformed_data))
@@ -387,11 +450,26 @@ def process_pool(
         len(source_data) - len(transformed_data),
     )
     logger.info("Диалогов без текста: %d", empty_dialogues)
-    logger.info("Объектов с несовпадением критериев: %d", mismatched_items)
-    logger.info("Уникальных входных критериев: %d", total_classes)
-    logger.info("Всего эталонных критериев: %d", total_results)
-    logger.info("Положительных критериев (answer=1): %d", positive_results)
-    logger.info("Отрицательных критериев (answer=0): %d", negative_results)
+    logger.info(
+        "Объектов с несовпадением критериев: %d",
+        mismatched_items,
+    )
+    logger.info(
+        "Уникальных входных критериев: %d",
+        total_classes,
+    )
+    logger.info(
+        "Всего эталонных критериев: %d",
+        total_results,
+    )
+    logger.info(
+        "Положительных критериев (answer=1): %d",
+        positive_results,
+    )
+    logger.info(
+        "Отрицательных критериев (answer=0): %d",
+        negative_results,
+    )
 
     if total_results:
         logger.info(
@@ -399,9 +477,22 @@ def process_pool(
             positive_results / total_results * 100,
         )
 
+    logger.info("Применённые корректировки названий: %d", len(CRITERION_NAME_MAPPING))
+
+    for old_name, new_name in CRITERION_NAME_MAPPING.items():
+        logger.info(
+            "Название критерия: '%s' -> '%s'",
+            old_name,
+            new_name,
+        )
+
     logger.info("Результат сохранён: %s", output_path)
     logger.info("-" * 60)
 
+
+# ============================================================
+# MAIN
+# ============================================================
 
 def main() -> None:
     parser = argparse.ArgumentParser(
