@@ -956,10 +956,10 @@ def parse_response(
                 f"Элемент {index}: mention должен быть строкой."
             )
 
-        if not isinstance(item["reason"], str):
-            raise ValueError(
-                f"Элемент {index}: reason должен быть строкой."
-            )
+        # if not isinstance(item["reason"], str):
+        #     raise ValueError(
+        #         f"Элемент {index}: reason должен быть строкой."
+        #     )
 
         try:
 
@@ -1007,7 +1007,7 @@ def parse_response(
             "name": name,
             "answer": answer,
             "mention": mention,
-            "reason": item["reason"],
+            # "reason": item["reason"],
         })
 
     missing_names = expected_names - received_names
