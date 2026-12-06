@@ -22,11 +22,10 @@ class GigaChatCardTypeModel:
 
     def __init__(
         self,
-        client: GigaChatClient,
-        system_prompt: str,
+        client: GigaChatClient
     ):
         self.client = client
-        self.system_prompt = system_prompt or build_system_prompt()
+        self.system_prompt = build_system_prompt()
 
     def classify(
         self,
