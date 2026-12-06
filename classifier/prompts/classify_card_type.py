@@ -31,7 +31,7 @@ table_dk_cards = """
 
 
 
-SYSTEM_PROMPT_TEMPLATE = """
+SYSTEM_PROMPT_TEMPLATE = f"""
 # СИСТЕМНЫЙ ПРОМПТ — ОПРЕДЕЛЕНИЕ ТИПА БАНКОВСКОЙ КАРТЫ
 
 ## 1. Роль и задача
@@ -164,10 +164,10 @@ SYSTEM_PROMPT_TEMPLATE = """
 На выходе необходимо вернуть строго JSON следующего формата:
 
 ```json
-{
+{{
   "card_type": "debit",
   "reason": "Краткое объяснение, на основании какой информации диалога определён тип карты."
-}
+}}
 ```
 
 Допустимые значения поля `card_type`:
@@ -187,4 +187,4 @@ SYSTEM_PROMPT_TEMPLATE = """
 def build_system_prompt() -> str:
     """Формирует системный промпт с актуальным справочником карт."""
 
-    return SYSTEM_PROMPT_TEMPLATE.format(table_dk_cards=table_dk_cards)
+    return SYSTEM_PROMPT_TEMPLATE
