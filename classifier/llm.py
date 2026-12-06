@@ -32,7 +32,7 @@ class GigaChatClient:
 
     def __init__(
         self,
-        provider: str = "aihf",
+        provider: str = "sigma",
         model: str = DEFAULT_MODEL,
         temperature: float = DEFAULT_TEMPERATURE,
         top_p: float = DEFAULT_TOP_P,
