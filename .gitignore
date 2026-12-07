@@ -1,3 +1,4 @@
 data/*
 info/*
 predicts/pool_*_merged.json*
+trash/*

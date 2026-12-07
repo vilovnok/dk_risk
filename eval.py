@@ -27,7 +27,10 @@ RUNS_DIR = RESULTS_DIR / "runs"
 
 DEFAULT_WORKERS = 5
 
-# Отдельный экземпляр модели для каждого потока.
+DEBIT_CATEGORY = (
+    'Из диалога понятно, что сотрудник пытается продать "Дебетовую карту"'
+)
+
 _thread_local = threading.local()
 
 
@@ -82,12 +85,7 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 # ============================================================
 
 def get_model() -> GigaChatCardTypeModel:
-    """
-    Возвращает экземпляр модели для текущего потока.
-
-    Каждый поток использует собственный GigaChatClient,
-    чтобы избежать одновременного обращения к одному объекту.
-    """
+    """Возвращает экземпляр модели для текущего потока."""
 
     model = getattr(_thread_local, "model", None)
 
@@ -125,6 +123,95 @@ def serialize_prediction(prediction: Any) -> dict:
 
 
 # ============================================================
+# DEBIT EVALUATION
+# ============================================================
+
+def evaluate_debit(
+    predicted_card_type: str,
+    source_result: Any,
+) -> dict[str, Any]:
+    """
+    Проверяет предсказание debit по исходной категории result.
+
+    answer = 1 -> правильное предсказание debit.
+    answer = 0 -> неправильное предсказание debit.
+
+    credit и unknown не участвуют в оценке debit.
+    """
+
+    if predicted_card_type != "debit":
+        return {
+            "applicable": False,
+            "category_found": None,
+            "answer": None,
+            "is_correct": None,
+            "status": "not_applicable",
+        }
+
+    if not isinstance(source_result, list):
+        return {
+            "applicable": True,
+            "category_found": False,
+            "answer": None,
+            "is_correct": None,
+            "status": "missing_category",
+        }
+
+    matching_categories = [
+        item
+        for item in source_result
+        if isinstance(item, dict)
+        and item.get("name") == DEBIT_CATEGORY
+    ]
+
+    if not matching_categories:
+        return {
+            "applicable": True,
+            "category_found": False,
+            "answer": None,
+            "is_correct": None,
+            "status": "missing_category",
+        }
+
+    # Если категория встречается несколько раз
+    # с разными ответами, не используем неоднозначную разметку.
+    answers = {
+        str(item.get("answer", "")).strip()
+        for item in matching_categories
+    }
+
+    if len(answers) != 1:
+        return {
+            "applicable": True,
+            "category_found": True,
+            "answer": None,
+            "is_correct": None,
+            "status": "ambiguous_answer",
+        }
+
+    answer = answers.pop()
+
+    if answer not in {"0", "1"}:
+        return {
+            "applicable": True,
+            "category_found": True,
+            "answer": answer,
+            "is_correct": None,
+            "status": "invalid_answer",
+        }
+
+    is_correct = answer == "1"
+
+    return {
+        "applicable": True,
+        "category_found": True,
+        "answer": answer,
+        "is_correct": is_correct,
+        "status": "correct" if is_correct else "incorrect",
+    }
+
+
+# ============================================================
 # RECORD PROCESSING
 # ============================================================
 
@@ -141,11 +228,33 @@ def process_record(
 
         prediction = model.classify(record)
 
+        prediction_dict = serialize_prediction(prediction)
+
+        predicted_card_type = str(
+            prediction_dict.get("card_type", "")
+        ).strip().lower()
+
+        if predicted_card_type not in {
+            "debit",
+            "credit",
+            "unknown",
+        }:
+            raise ValueError(
+                f"Неизвестный card_type: {predicted_card_type}"
+            )
+
+        debit_evaluation = evaluate_debit(
+            predicted_card_type=predicted_card_type,
+            source_result=record.get("result"),
+        )
+
         return {
             "index": index,
             "id": record_id,
             "status": "success",
-            "prediction": serialize_prediction(prediction),
+            "prediction": prediction_dict,
+            "predicted_card_type": predicted_card_type,
+            "debit_evaluation": debit_evaluation,
             "source_result": record.get("result"),
             "error": None,
         }
@@ -162,9 +271,60 @@ def process_record(
             "id": record_id,
             "status": "error",
             "prediction": None,
+            "predicted_card_type": None,
+            "debit_evaluation": None,
             "source_result": record.get("result"),
             "error": f"{type(exc).__name__}: {exc}",
         }
+
+
+# ============================================================
+# DEBIT METRICS
+# ============================================================
+
+def calculate_debit_metrics(
+    results: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Считает точность предсказаний класса debit."""
+
+    debit_predictions = [
+        item
+        for item in results
+        if item.get("status") == "success"
+        and item.get("predicted_card_type") == "debit"
+    ]
+
+    correct = sum(
+        item["debit_evaluation"]["status"] == "correct"
+        for item in debit_predictions
+        if item.get("debit_evaluation")
+    )
+
+    incorrect = sum(
+        item["debit_evaluation"]["status"] == "incorrect"
+        for item in debit_predictions
+        if item.get("debit_evaluation")
+    )
+
+    unscored = len(debit_predictions) - correct - incorrect
+
+    scored = correct + incorrect
+
+    accuracy = (
+        correct / scored
+        if scored > 0
+        else None
+    )
+
+    return {
+        "debit_predictions": len(debit_predictions),
+        "correct": correct,
+        "incorrect": incorrect,
+        "unscored": unscored,
+        "scored": scored,
+        "accuracy": round(accuracy, 4) if accuracy is not None else None,
+        "accuracy_percent": round(accuracy * 100, 2) if accuracy is not None else None,
+    }
 
 
 # ============================================================
@@ -220,6 +380,7 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "total": run_info["total"],
         "success": run_info["success"],
         "errors": run_info["errors"],
+        "debit_metrics": run_info["debit_metrics"],
         "run_file": run_info["run_file"],
     })
 
@@ -322,6 +483,8 @@ def run_evaluation(
         for item in results
     )
 
+    debit_metrics = calculate_debit_metrics(results)
+
     finished_at = datetime.now().astimezone()
 
     # --------------------------------------------------------
@@ -339,6 +502,7 @@ def run_evaluation(
         "total": len(dataset),
         "success": success_count,
         "errors": error_count,
+        "debit_metrics": debit_metrics,
         "results": results,
     }
 
@@ -371,6 +535,31 @@ def run_evaluation(
     logging.info("Всего записей: %s", len(dataset))
     logging.info("Успешно: %s", success_count)
     logging.info("Ошибок: %s", error_count)
+
+    logging.info("-" * 50)
+    logging.info("ОЦЕНКА DEBIT")
+    logging.info(
+        "Предсказано debit: %s",
+        debit_metrics["debit_predictions"],
+    )
+    logging.info(
+        "Правильно: %s",
+        debit_metrics["correct"],
+    )
+    logging.info(
+        "Неправильно: %s",
+        debit_metrics["incorrect"],
+    )
+    logging.info(
+        "Без оценки: %s",
+        debit_metrics["unscored"],
+    )
+    logging.info(
+        "Accuracy debit: %s%%",
+        debit_metrics["accuracy_percent"],
+    )
+
+    logging.info("-" * 50)
     logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
 
