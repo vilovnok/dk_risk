@@ -1229,4 +1229,4 @@ SYSTEM_PROMPT_TEMPLATE_DEMO = f"""
 def build_system_prompt() -> str:
     """Формирует системный промпт с актуальным справочником карт."""
 
-    return SYSTEM_PROMPT_TEMPLATE
+    return SYSTEM_PROMPT_TEMPLATE_DEMO
