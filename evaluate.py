@@ -44,7 +44,7 @@ from typing import Any
 from crowd_sdk.tagme import TagmeClientAdvanced
 
 
-from prompts.system_prompt_3 import SYSTEM_PROMPT
+from dk_risk.trash.prompts.system_prompt_3 import SYSTEM_PROMPT
 
 # ============================================================
 # CONFIGURATION
