@@ -31,6 +31,10 @@ DEBIT_CATEGORY = (
     'Из диалога понятно, что сотрудник пытается продать "Дебетовую карту"'
 )
 
+DEFAULT_WORKERS = 5
+MAX_RETRIES = 3
+MAX_ATTEMPTS = MAX_RETRIES + 1
+
 _thread_local = threading.local()
 
 
@@ -215,67 +219,98 @@ def evaluate_debit(
 # RECORD PROCESSING
 # ============================================================
 
+
 def process_record(
     index: int,
     record: dict[str, Any],
 ) -> dict[str, Any]:
-    """Обрабатывает одну запись датасета."""
+    """Обрабатывает одну запись с повторными попытками при ошибках."""
 
     record_id = record.get("id")
 
-    try:
-        model = get_model()
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            model = get_model()
 
-        prediction = model.classify(record)
+            prediction = model.classify(record)
 
-        prediction_dict = serialize_prediction(prediction)
+            prediction_dict = serialize_prediction(prediction)
 
-        predicted_card_type = str(
-            prediction_dict.get("card_type", "")
-        ).strip().lower()
+            predicted_card_type = str(
+                prediction_dict.get("card_type", "")
+            ).strip().lower()
 
-        if predicted_card_type not in {
-            "debit",
-            "credit",
-            "unknown",
-        }:
-            raise ValueError(
-                f"Неизвестный card_type: {predicted_card_type}"
+            if predicted_card_type not in {
+                "debit",
+                "credit",
+                "unknown",
+            }:
+                raise ValueError(
+                    f"Неизвестный card_type: {predicted_card_type}"
+                )
+
+            debit_evaluation = evaluate_debit(
+                predicted_card_type=predicted_card_type,
+                source_result=record.get("result"),
             )
 
-        debit_evaluation = evaluate_debit(
-            predicted_card_type=predicted_card_type,
-            source_result=record.get("result"),
-        )
+            if attempt > 1:
+                logging.info(
+                    "Запись %s (id=%s) успешно обработана "
+                    "с попытки %s/%s",
+                    index,
+                    record_id,
+                    attempt,
+                    MAX_ATTEMPTS,
+                )
 
-        return {
-            "index": index,
-            "id": record_id,
-            "status": "success",
-            "prediction": prediction_dict,
-            "predicted_card_type": predicted_card_type,
-            "debit_evaluation": debit_evaluation,
-            "source_result": record.get("result"),
-            "error": None,
-        }
+            return {
+                "index": index,
+                "id": record_id,
+                "status": "success",
+                "attempts": attempt,
+                "prediction": prediction_dict,
+                "predicted_card_type": predicted_card_type,
+                "debit_evaluation": debit_evaluation,
+                "source_result": record.get("result"),
+                "error": None,
+            }
 
-    except Exception as exc:
-        logging.exception(
-            "Ошибка обработки записи %s (id=%s)",
-            index,
-            record_id,
-        )
+        except Exception as exc:
+            if attempt < MAX_ATTEMPTS:
+                logging.warning(
+                    "Ошибка обработки записи %s (id=%s). "
+                    "Попытка %s/%s не удалась. "
+                    "Повторная попытка %s/%s. Ошибка: %s: %s",
+                    index,
+                    record_id,
+                    attempt,
+                    MAX_ATTEMPTS,
+                    attempt + 1,
+                    MAX_ATTEMPTS,
+                    type(exc).__name__,
+                    exc,
+                )
+            else:
+                logging.exception(
+                    "Запись %s (id=%s) не обработана "
+                    "после %s попыток",
+                    index,
+                    record_id,
+                    MAX_ATTEMPTS,
+                )
 
-        return {
-            "index": index,
-            "id": record_id,
-            "status": "error",
-            "prediction": None,
-            "predicted_card_type": None,
-            "debit_evaluation": None,
-            "source_result": record.get("result"),
-            "error": f"{type(exc).__name__}: {exc}",
-        }
+                return {
+                    "index": index,
+                    "id": record_id,
+                    "status": "error",
+                    "attempts": attempt,
+                    "prediction": None,
+                    "predicted_card_type": None,
+                    "debit_evaluation": None,
+                    "source_result": record.get("result"),
+                    "error": f"{type(exc).__name__}: {exc}",
+                }
 
 
 # ============================================================
