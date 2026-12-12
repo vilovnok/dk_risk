@@ -99,34 +99,33 @@ class GigaChatCardTypeModel:
 
     @staticmethod
     def _parse_response(response: str) -> CardTypeResult:
-        """Разбирает и валидирует JSON-ответ модели."""
-
         cleaned_response = response.strip()
 
-        # Удаляем Markdown-обёртку, если модель её вернула.
-        cleaned_response = re.sub(
-            r"^```(?:json)?\s*|\s*```$",
-            "",
-            cleaned_response,
-            flags=re.IGNORECASE,
-        ).strip()
+        if not cleaned_response:
+            raise ValueError("Модель вернула пустой ответ.")
+
+        if cleaned_response.startswith("Генеративные языковые модели"):
+            raise RuntimeError(
+                "GigaChat отказался обрабатывать запрос "
+                "из-за ограничений безопасности."
+            )
+
+        if cleaned_response.startswith("```"):
+            cleaned_response = re.sub(
+                r"^```(?:json)?\s*|\s*```$",
+                "",
+                cleaned_response,
+                flags=re.IGNORECASE,
+            ).strip()
 
         try:
             parsed_response = json.loads(cleaned_response)
         except json.JSONDecodeError as exc:
             raise ValueError(
-                f"Модель вернула некорректный JSON: {response}"
+                f"Модель вернула некорректный JSON: {cleaned_response[:500]}"
             ) from exc
 
         if not isinstance(parsed_response, dict):
-            raise ValueError(
-                "Ответ модели должен быть JSON-объектом."
-            )
+            raise ValueError("Ответ модели должен быть JSON-объектом.")
 
-        try:
-            return CardTypeResult.model_validate(parsed_response)
-        except ValidationError as exc:
-            raise ValueError(
-                f"Ответ модели не соответствует схеме CardTypeResult: "
-                f"{exc}"
-            ) from exc
+        return CardTypeResult.model_validate(parsed_response)
