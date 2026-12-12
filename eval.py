@@ -567,49 +567,23 @@ def run_evaluation(
     # FINAL LOG
     # --------------------------------------------------------
 
-    logging.info("=" * 50)
-    logging.info("Обработка завершена")
-    logging.info("Всего записей: %s", len(dataset))
-    logging.info("Успешно: %s", success_count)
-    logging.info("Ошибок: %s", error_count)
-
     logging.info("-" * 50)
-    logging.info("ОЦЕНКА DEBIT")
-    logging.info(
-        "Предсказано debit: %s",
-        debit_metrics["debit_predictions"],
-    )
-    logging.info(
-        "Правильно: %s",
-        debit_metrics["correct"],
-    )
-    logging.info(
-        "Неправильно: %s",
-        debit_metrics["incorrect"],
-    )
-    logging.info(
-        "Без оценки: %s",
-        debit_metrics["unscored"],
-    )
-    logging.info(
-        "Accuracy debit: %s%%",
-        debit_metrics["accuracy_percent"],
-    )
+    logging.info("БИНАРНАЯ ОЦЕНКА КЛАССИФИКАЦИИ")
+
+    logging.info("TP: %s", debit_metrics["tp"])
+    logging.info("FP: %s", debit_metrics["fp"])
+    logging.info("TN: %s", debit_metrics["tn"])
+    logging.info("FN: %s", debit_metrics["fn"])
+    logging.info("Без оценки: %s", debit_metrics["unscored"])
+
+    logging.info("Accuracy: %s", debit_metrics["accuracy"])
+    logging.info("Precision: %s", debit_metrics["precision"])
+    logging.info("Recall: %s", debit_metrics["recall"])
+    logging.info("F1: %s", debit_metrics["f1"])
 
     logging.info("-" * 50)
     logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
-
-    print("\nБинарная оценка классификации:")
-    print(f"  TP:        {debit_metrics['tp']}")
-    print(f"  FP:        {debit_metrics['fp']}")
-    print(f"  TN:        {debit_metrics['tn']}")
-    print(f"  FN:        {debit_metrics['fn']}")
-    print(f"  Unscored:  {debit_metrics['unscored']}")
-    print(f"  Accuracy:  {debit_metrics['accuracy']}")
-    print(f"  Precision: {debit_metrics['precision']}")
-    print(f"  Recall:    {debit_metrics['recall']}")
-    print(f"  F1:        {debit_metrics['f1']}")
 
     return run_file
 
