@@ -152,7 +152,7 @@ def evaluate_debit(predicted_card_type: str, source_result) -> dict:
         item
         for item in source_result
         if isinstance(item, dict)
-        and item.get("category") == DEBIT_CATEGORY
+        and item.get("name") == DEBIT_CATEGORY
     ]
 
     if not matching_categories:
