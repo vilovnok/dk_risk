@@ -1,4 +1,3 @@
-
 import argparse
 import json
 import logging
@@ -130,88 +129,66 @@ def serialize_prediction(prediction: Any) -> dict:
 # DEBIT EVALUATION
 # ============================================================
 
-def evaluate_debit(
-    predicted_card_type: str,
-    source_result: Any,
-) -> dict[str, Any]:
+def evaluate_debit(predicted_card_type: str, source_result) -> dict:
     """
-    Проверяет предсказание debit по исходной категории result.
-
-    answer = 1 -> правильное предсказание debit.
-    answer = 0 -> неправильное предсказание debit.
-
-    credit и unknown не участвуют в оценке debit.
+    Оценивает бинарную классификацию:
+    debit   -> положительный класс (1)
+    unknown -> отрицательный класс (0)
     """
 
-    if predicted_card_type != "debit":
+    if predicted_card_type not in {"debit", "unknown"}:
         return {
-            "applicable": False,
-            "category_found": None,
-            "answer": None,
+            "status": "invalid_prediction",
             "is_correct": None,
-            "status": "not_applicable",
         }
 
     if not isinstance(source_result, list):
         return {
-            "applicable": True,
-            "category_found": False,
-            "answer": None,
-            "is_correct": None,
             "status": "missing_category",
+            "is_correct": None,
         }
 
     matching_categories = [
         item
         for item in source_result
         if isinstance(item, dict)
-        and item.get("name") == DEBIT_CATEGORY
+        and item.get("category") == DEBIT_CATEGORY
     ]
 
     if not matching_categories:
         return {
-            "applicable": True,
-            "category_found": False,
-            "answer": None,
-            "is_correct": None,
             "status": "missing_category",
+            "is_correct": None,
         }
 
-    # Если категория встречается несколько раз
-    # с разными ответами, не используем неоднозначную разметку.
     answers = {
-        str(item.get("answer", "")).strip()
+        str(item.get("answer"))
         for item in matching_categories
     }
 
     if len(answers) != 1:
         return {
-            "applicable": True,
-            "category_found": True,
-            "answer": None,
-            "is_correct": None,
             "status": "ambiguous_answer",
+            "is_correct": None,
         }
 
     answer = answers.pop()
 
     if answer not in {"0", "1"}:
         return {
-            "applicable": True,
-            "category_found": True,
-            "answer": answer,
-            "is_correct": None,
             "status": "invalid_answer",
+            "is_correct": None,
         }
 
-    is_correct = answer == "1"
+    predicted_answer = "1" if predicted_card_type == "debit" else "0"
+
+    is_correct = predicted_answer == answer
 
     return {
-        "applicable": True,
-        "category_found": True,
-        "answer": answer,
-        "is_correct": is_correct,
         "status": "correct" if is_correct else "incorrect",
+        "is_correct": is_correct,
+        "gold_answer": int(answer),
+        "predicted_answer": int(predicted_answer),
     }
 
 
@@ -317,48 +294,73 @@ def process_record(
 # DEBIT METRICS
 # ============================================================
 
-def calculate_debit_metrics(
-    results: list[dict[str, Any]],
-) -> dict[str, Any]:
-    """Считает точность предсказаний класса debit."""
+def calculate_debit_metrics(results: list[dict]) -> dict:
+    """
+    Рассчитывает метрики бинарной классификации:
+    debit   = 1
+    unknown = 0
+    """
 
-    debit_predictions = [
+    successful_results = [
         item
         for item in results
         if item.get("status") == "success"
-        and item.get("predicted_card_type") == "debit"
     ]
 
-    correct = sum(
-        item["debit_evaluation"]["status"] == "correct"
-        for item in debit_predictions
-        if item.get("debit_evaluation")
+    scored_results = [
+        item
+        for item in successful_results
+        if item.get("debit_evaluation", {}).get("status")
+        in {"correct", "incorrect"}
+    ]
+
+    tp = 0
+    fp = 0
+    tn = 0
+    fn = 0
+
+    for item in scored_results:
+        evaluation = item["debit_evaluation"]
+
+        gold = evaluation["gold_answer"]
+        predicted = evaluation["predicted_answer"]
+
+        if gold == 1 and predicted == 1:
+            tp += 1
+        elif gold == 0 and predicted == 1:
+            fp += 1
+        elif gold == 0 and predicted == 0:
+            tn += 1
+        elif gold == 1 and predicted == 0:
+            fn += 1
+
+    total = tp + fp + tn + fn
+
+    accuracy = (tp + tn) / total if total else None
+    precision = tp / (tp + fp) if (tp + fp) else None
+    recall = tp / (tp + fn) if (tp + fn) else None
+
+    f1 = (
+        2 * precision * recall / (precision + recall)
+        if precision is not None
+        and recall is not None
+        and (precision + recall) > 0
+        else 0.0 if precision == 0 or recall == 0 else None
     )
 
-    incorrect = sum(
-        item["debit_evaluation"]["status"] == "incorrect"
-        for item in debit_predictions
-        if item.get("debit_evaluation")
-    )
-
-    unscored = len(debit_predictions) - correct - incorrect
-
-    scored = correct + incorrect
-
-    accuracy = (
-        correct / scored
-        if scored > 0
-        else None
-    )
+    unscored = len(successful_results) - len(scored_results)
 
     return {
-        "debit_predictions": len(debit_predictions),
-        "correct": correct,
-        "incorrect": incorrect,
+        "total": total,
+        "tp": tp,
+        "fp": fp,
+        "tn": tn,
+        "fn": fn,
+        "accuracy": accuracy,
+        "precision": precision,
+        "recall": recall,
+        "f1": f1,
         "unscored": unscored,
-        "scored": scored,
-        "accuracy": round(accuracy, 4) if accuracy is not None else None,
-        "accuracy_percent": round(accuracy * 100, 2) if accuracy is not None else None,
     }
 
 
@@ -597,6 +599,17 @@ def run_evaluation(
     logging.info("-" * 50)
     logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
+
+    print("\nБинарная оценка классификации:")
+    print(f"  TP:        {debit_metrics['tp']}")
+    print(f"  FP:        {debit_metrics['fp']}")
+    print(f"  TN:        {debit_metrics['tn']}")
+    print(f"  FN:        {debit_metrics['fn']}")
+    print(f"  Unscored:  {debit_metrics['unscored']}")
+    print(f"  Accuracy:  {debit_metrics['accuracy']}")
+    print(f"  Precision: {debit_metrics['precision']}")
+    print(f"  Recall:    {debit_metrics['recall']}")
+    print(f"  F1:        {debit_metrics['f1']}")
 
     return run_file
 
