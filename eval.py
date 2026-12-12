@@ -307,6 +307,21 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
         if item.get("status") == "success"
     ]
 
+    from collections import Counter
+
+    logging.info("Статусы обработки:")
+    logging.info("%s", Counter(
+        item.get("status") for item in results
+    ))
+
+    logging.info("Статусы оценки:")
+    logging.info("%s", Counter(
+        item.get("debit_evaluation", {}).get("status")
+        for item in results
+        if item.get("status") == "success"
+    ))
+
+
     scored_results = [
         item
         for item in successful_results
