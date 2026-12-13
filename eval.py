@@ -290,6 +290,11 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 source_result=record.get("result"),
             )
 
+            overall_evaluation = evaluate_overall(
+                active_criteria=active_criteria,
+                source_result=record.get("result"),
+            )
+
             if attempt > 1:
                 logging.info(
                     "Запись %s (id=%s) успешно обработана с попытки %s/%s",
@@ -311,6 +316,7 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 "active_additional_criteria": active_additional_criteria,
                 "active_criteria": active_criteria,
                 "debit_evaluation": debit_evaluation,
+                "overall_evaluation": overall_evaluation,
                 "source_result": record.get("result"),
                 "error": None,
             }
@@ -340,6 +346,7 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                     "active_additional_criteria": None,
                     "active_criteria": None,
                     "debit_evaluation": None,
+                    "overall_evaluation": None,
                     "source_result": record.get("result"),
                     "error": f"{type(exc).__name__}: {exc}",
                 }
@@ -418,6 +425,63 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
     }
 
 
+def calculate_overall_metrics(results: list[dict]) -> dict:
+    """
+    Рассчитывает общую оценку по всем успешно обработанным записям.
+
+    overall_score:
+        1 -> все активные критерии имеют answer=1;
+        0 -> хотя бы один активный критерий имеет answer=0.
+    """
+
+    successful = [
+        item for item in results
+        if item.get("status") == "success"
+    ]
+
+    evaluations = [
+        item.get("overall_evaluation") or {}
+        for item in successful
+    ]
+
+    scored = [
+        evaluation
+        for evaluation in evaluations
+        if evaluation.get("status") == "scored"
+    ]
+
+    score_counts = Counter(
+        evaluation["overall_score"]
+        for evaluation in scored
+    )
+
+    status_counts = Counter(
+        evaluation.get("status", "missing")
+        for evaluation in evaluations
+    )
+
+    total_scored = len(scored)
+    score_1 = score_counts.get(1, 0)
+    score_0 = score_counts.get(0, 0)
+
+    overall_score_rate = (
+        score_1 / total_scored
+        if total_scored
+        else None
+    )
+
+    return {
+        "total": len(successful),
+        "scored": total_scored,
+        "unscored": len(successful) - total_scored,
+        "score_1": score_1,
+        "score_0": score_0,
+        "overall_score_rate": overall_score_rate,
+        "evaluation_statuses": dict(status_counts),
+    }
+
+
+
 def calculate_activation_statistics(results: list[dict]) -> dict:
     """Показывает, сколько записей активировали 5, 1 или 0 критериев."""
 
@@ -468,11 +532,103 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "success": run_info["success"],
         "errors": run_info["errors"],
         "debit_metrics": run_info["debit_metrics"],
+        "overall_metrics": run_info["overall_metrics"],
         "activation_statistics": run_info["activation_statistics"],
         "run_file": run_info["run_file"],
     })
 
     save_json(log_path, run_log)
+    
+
+def evaluate_overall(
+    active_criteria: list[str],
+    source_result: Any,
+) -> dict:
+    """
+    Формирует итоговую оценку записи на основе answer
+    всех критериев из active_criteria.
+
+    Правила:
+    - все answer = 1 -> overall_score = 1;
+    - хотя бы один answer = 0 -> overall_score = 0;
+    - отсутствующий или некорректный критерий -> unscored;
+    - пустой active_criteria -> no_active_criteria.
+    """
+
+    if not active_criteria:
+        return {
+            "status": "no_active_criteria",
+            "overall_score": None,
+            "total_criteria": 0,
+            "matched_criteria": 0,
+            "positive_criteria": 0,
+            "negative_criteria": 0,
+            "criteria_evaluation": [],
+        }
+
+    criteria_evaluation = []
+    has_invalid_criteria = False
+
+    for criterion_name in active_criteria:
+        gold_result = extract_gold_answer(
+            source_result=source_result,
+            criterion_name=criterion_name,
+        )
+
+        criterion_result = {
+            "name": criterion_name,
+            "status": gold_result["status"],
+            "gold_answer": gold_result.get("gold_answer"),
+        }
+
+        if gold_result["status"] != "valid":
+            has_invalid_criteria = True
+
+        criteria_evaluation.append(criterion_result)
+
+    matched_criteria = sum(
+        item["status"] == "valid"
+        for item in criteria_evaluation
+    )
+
+    positive_criteria = sum(
+        item["gold_answer"] == 1
+        for item in criteria_evaluation
+        if item["status"] == "valid"
+    )
+
+    negative_criteria = sum(
+        item["gold_answer"] == 0
+        for item in criteria_evaluation
+        if item["status"] == "valid"
+    )
+
+    # Если хотя бы один критерий невозможно проверить,
+    # итоговая оценка записи не рассчитывается.
+    if has_invalid_criteria:
+        return {
+            "status": "unscored",
+            "overall_score": None,
+            "total_criteria": len(active_criteria),
+            "matched_criteria": matched_criteria,
+            "positive_criteria": positive_criteria,
+            "negative_criteria": negative_criteria,
+            "criteria_evaluation": criteria_evaluation,
+        }
+
+    # Все критерии найдены и имеют корректные ответы.
+    overall_score = int(negative_criteria == 0)
+
+    return {
+        "status": "scored",
+        "overall_score": overall_score,
+        "total_criteria": len(active_criteria),
+        "matched_criteria": matched_criteria,
+        "positive_criteria": positive_criteria,
+        "negative_criteria": negative_criteria,
+        "criteria_evaluation": criteria_evaluation,
+    }
+
 
 
 # ============================================================
@@ -521,6 +677,7 @@ def run_evaluation(
     error_count = sum(item["status"] == "error" for item in results)
 
     debit_metrics = calculate_debit_metrics(results)
+    overall_metrics = calculate_overall_metrics(results)
     activation_statistics = calculate_activation_statistics(results)
 
     finished_at = datetime.now().astimezone()
@@ -536,11 +693,14 @@ def run_evaluation(
         "success": success_count,
         "errors": error_count,
         "debit_metrics": debit_metrics,
+        "overall_metrics": overall_metrics,
         "activation_statistics": activation_statistics,
         "metrics_scope_note": (
-            "Пока рассчитаны метрики только основного критерия. "
-            "Пять дополнительных критериев активируются по флагам, "
-            "но их предсказания в текущей архитектуре отсутствуют."
+            "debit_metrics оценивает первую ноду по основному критерию. "
+            "overall_metrics агрегирует результаты сопоставления всех "
+            "активных критериев с Golden. Итоговая оценка записи равна 1, "
+            "если все активные критерии имеют answer=1, иначе 0. "
+            "Это агрегированная оценка, а не классическая Accuracy."
         ),
         "results": results,
     }
@@ -568,6 +728,24 @@ def run_evaluation(
     logging.info("-" * 50)
     logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
+
+
+    logging.info("-" * 50)
+    logging.info("ОБЩАЯ ОЦЕНКА ПО АКТИВНЫМ КРИТЕРИЯМ")
+
+    for metric in (
+        "total",
+        "scored",
+        "unscored",
+        "score_1",
+        "score_0",
+        "overall_score_rate",
+    ):
+        logging.info(
+            "%s: %s",
+            metric,
+            overall_metrics.get(metric),
+        )
 
     return run_file
 
