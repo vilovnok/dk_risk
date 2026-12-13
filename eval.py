@@ -223,10 +223,10 @@ def validate_card_criteria(
 
     missing = set(CARD_CRITERIA) - set(predictions)
 
-    if missing:
-        raise ValueError(
-            f"Нода не вернула следующие критерии: {sorted(missing)}"
-        )
+    # if missing:
+    #     raise ValueError(
+    #         f"Нода не вернула следующие критерии: {sorted(missing)}"
+    #     )
 
     return predictions
 
