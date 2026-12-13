@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from classifier.llm import GigaChatClient
 from classifier.schemas import CardCriteriaResult
-from dk_risk.classifier.prompts.card_criteria_kids_model import build_system_prompt
+from classifier.prompts.card_criteria_kids_model import build_system_prompt
 
 
 class CardCriteriaModel(Protocol):
