@@ -36,13 +36,16 @@ DEBIT_CATEGORY = (
 CARD_CRITERIA = [
     "Сотрудник озвучил преимущества Детской СберКарты",
     "Сотрудник озвучил корректно финальные преимущества Детской СберКарты",
-    # "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты",
     "Сотрудник предложил клиенту ознакомиться с тарифами по Детской СберКарте",
     "Сотрудник озвучил корректно финальные тарифы по Детской СберКарте",    
     "Сотрудник озвучил возможности Детской СберКарты",
     "Сотрудник озвучил корректно финальные условия по Детской СберКарте",
     "Сотрудник озвучил корректно финальные возможности Детской СберКарты",
 ]
+
+DEBIT_CARD_COST_CRITERION = (
+    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты"
+)
 
 _thread_local = threading.local()
 
@@ -306,6 +309,40 @@ def extract_gold_answer(
         "gold_answer": int(answer),
     }
 
+def evaluate_debit_card_cost(
+    predicted_answer: int,
+    source_result: Any,
+) -> dict:
+    """Оценивает корректность финальной стоимости дебетовой карты."""
+
+    if type(predicted_answer) is not int or predicted_answer not in {0, 1}:
+        return {
+            "status": "invalid_prediction",
+            "is_correct": None,
+        }
+
+    gold_result = extract_gold_answer(
+        source_result,
+        DEBIT_CARD_COST_CRITERION,
+    )
+
+    if gold_result["status"] != "valid":
+        return {
+            "status": gold_result["status"],
+            "is_correct": None,
+        }
+
+    gold = gold_result["gold_answer"]
+    is_correct = predicted_answer == gold
+
+    return {
+        "status": "correct" if is_correct else "incorrect",
+        "is_correct": is_correct,
+        "gold_answer": gold,
+        "predicted_answer": predicted_answer,
+    }
+
+
 # ============================================================
 # DEBIT EVALUATION
 # ============================================================
@@ -485,6 +522,19 @@ def process_record(
                     f"Неизвестный card_type: {predicted_card_type}"
                 )
 
+            predicted_debit_card_cost = card_type_dict.get(
+                "debit_card_cost_correct_final"
+            )
+
+            if (
+                type(predicted_debit_card_cost) is not int
+                or predicted_debit_card_cost not in {0, 1}
+            ):
+                raise ValueError(
+                    "Некорректный debit_card_cost_correct_final: "
+                    f"{predicted_debit_card_cost}"
+                )
+
             # ------------------------------------------------
             # Нода 2: оценка восьми критериев Детской СберКарты.
             # ------------------------------------------------
@@ -506,6 +556,11 @@ def process_record(
 
             debit_evaluation = evaluate_debit(
                 predicted_card_type=predicted_card_type,
+                source_result=source_result,
+            )
+
+            debit_card_cost_evaluation = evaluate_debit_card_cost(
+                predicted_answer=predicted_debit_card_cost,
                 source_result=source_result,
             )
 
@@ -546,6 +601,8 @@ def process_record(
                 "debit_evaluation": debit_evaluation,
                 "criteria_evaluation": criteria_evaluation,
                 "overall_evaluation": overall_evaluation,
+                "predicted_debit_card_cost": predicted_debit_card_cost,
+                "debit_card_cost_evaluation": debit_card_cost_evaluation,
 
                 "source_result": source_result,
                 "dialog": record.get("dialog"),
@@ -585,6 +642,8 @@ def process_record(
                     "debit_evaluation": None,
                     "criteria_evaluation": None,
                     "overall_evaluation": None,
+                    "predicted_debit_card_cost": None,
+                    "debit_card_cost_evaluation": None,
                     "source_result": record.get("result"),
                     "dialog": record.get("dialog"),
                     "error": f"{type(exc).__name__}: {exc}",
@@ -648,6 +707,42 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
 
     evaluations = [
         item.get("debit_evaluation") or {}
+        for item in successful
+    ]
+
+    scored_pairs = [
+        (
+            evaluation["gold_answer"],
+            evaluation["predicted_answer"],
+        )
+        for evaluation in evaluations
+        if evaluation.get("status") in {"correct", "incorrect"}
+    ]
+
+    status_counts = Counter(
+        evaluation.get("status", "missing")
+        for evaluation in evaluations
+    )
+
+    return {
+        **calculate_binary_metrics(scored_pairs),
+        "unscored": len(successful) - len(scored_pairs),
+        "evaluation_statuses": dict(status_counts),
+    }
+
+
+def calculate_debit_card_cost_metrics(
+    results: list[dict],
+) -> dict:
+    """Рассчитывает метрики оценки финальной стоимости дебетовой карты."""
+
+    successful = [
+        item for item in results
+        if item.get("status") == "success"
+    ]
+
+    evaluations = [
+        item.get("debit_card_cost_evaluation") or {}
         for item in successful
     ]
 
@@ -778,9 +873,12 @@ def collect_errors(results: list[dict]) -> list[dict]:
 
         overall = item.get("overall_evaluation") or {}
 
+        cost_evaluation = item.get("debit_card_cost_evaluation") or {}
+
         if (
             overall.get("status") == "scored"
             and overall.get("overall_score") == 1
+            and cost_evaluation.get("status") == "correct"
         ):
             continue
 
@@ -791,6 +889,7 @@ def collect_errors(results: list[dict]) -> list[dict]:
             "prediction": item.get("prediction"),
             "criteria_evaluation": item.get("criteria_evaluation"),
             "overall_evaluation": overall,
+            "debit_card_cost_evaluation": cost_evaluation,
         })
 
     return errors
@@ -832,6 +931,7 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "debit_metrics": run_info["debit_metrics"],
         "criteria_metrics": run_info["criteria_metrics"],
         "overall_metrics": run_info["overall_metrics"],
+        "debit_card_cost_metrics": run_info["debit_card_cost_metrics"],
         "run_file": run_info["run_file"],
     })
 
@@ -897,6 +997,7 @@ def run_evaluation(
     )
 
     debit_metrics = calculate_debit_metrics(results)
+    debit_card_cost_metrics = calculate_debit_card_cost_metrics(results)
     criteria_metrics = calculate_criteria_metrics(results)
     overall_metrics = calculate_overall_metrics(results)
 
@@ -916,15 +1017,18 @@ def run_evaluation(
         "debit_metrics": debit_metrics,
         "criteria_metrics": criteria_metrics,
         "overall_metrics": overall_metrics,
+        "debit_card_cost_metrics": debit_card_cost_metrics,
 
         "metrics_scope_note": (
             "debit_metrics оценивает первую ноду по критерию определения "
-            "дебетовой карты. criteria_metrics содержит отдельные "
-            "бинарные метрики второй ноды по каждому из восьми критериев. "
-            "overall_metrics показывает долю записей, в которых все "
-            "восемь предсказаний совпали с Golden. Записи с отсутствующей "
-            "или неоднозначной Golden-разметкой хотя бы по одному "
-            "критерию исключаются из общей оценки."
+            "дебетовой карты. debit_card_cost_metrics содержит отдельные "
+            "бинарные метрики первой ноды по корректности финальной "
+            "стоимости дебетовой карты. criteria_metrics содержит отдельные "
+            "бинарные метрики второй ноды по каждому из восьми критериев "
+            "Детской СберКарты. overall_metrics показывает долю записей, "
+            "в которых определение типа карты и все восемь предсказаний "
+            "второй ноды совпали с Golden. Метрики стоимости не входят "
+            "в overall_metrics и рассчитываются отдельно."
         ),
 
         "results": results,
@@ -1012,8 +1116,32 @@ def run_evaluation(
             overall_metrics.get(metric),
         )
 
+    logging.info("-" * 50)
+    logging.info("МЕТРИКИ КОРРЕКТНОСТИ ФИНАЛЬНОЙ СТОИМОСТИ ДЕБЕТОВОЙ КАРТЫ")
+
+    for metric in (
+        "tp",
+        "fp",
+        "tn",
+        "fn",
+        "total",
+        "unscored",
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+    ):
+        logging.info(
+            "%s: %s",
+            metric,
+            debit_card_cost_metrics.get(metric),
+        )
+
     logging.info("=" * 50)
     logging.info("Результаты: %s", run_file)
+
+
+
 
     return run_file
 

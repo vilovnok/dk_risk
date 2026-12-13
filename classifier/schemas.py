@@ -5,13 +5,22 @@ from pydantic import BaseModel, Field
 
 
 class CardTypeResult(BaseModel):
-    """Результат определения типа банковской карты."""
+    """Результат определения типа банковской карты и оценки её стоимости."""
 
     card_type: Literal["debit", "unknown"] = Field(
         description="Определённый тип банковской карты."
     )
     reason: str = Field(
         description="Краткое объяснение принятого решения."
+    )
+    debit_card_cost_correct_final: Literal[0, 1] = Field(
+        description=(
+            "1 — сотрудник корректно озвучил финальную стоимость дебетовой карты; "
+            "0 — не озвучил или не исправил ошибочную стоимость."
+        )
+    )
+    debit_card_cost_reason: str = Field(
+        description="Краткое объяснение оценки корректности финальной стоимости."
     )
 
 
