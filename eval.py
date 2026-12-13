@@ -134,6 +134,11 @@ def serialize_prediction(prediction: Any) -> dict:
     raise TypeError("Неизвестный формат результата классификации.")
 
 
+import re
+
+def normalize_category_name(name: str) -> str:
+    return re.sub(r"\s+", " ", name).strip()
+
 # ============================================================
 # PREDICTION VALIDATION
 # ============================================================
@@ -230,6 +235,14 @@ def validate_card_criteria(
 # GOLD ANSWER EXTRACTION
 # ============================================================
 
+import re
+
+
+def normalize_category_name(name: str) -> str:
+    """Нормализует название категории."""
+    return re.sub(r"\s+", " ", name).strip()
+
+
 def extract_gold_answer(
     source_result: Any,
     criterion_name: str,
@@ -237,7 +250,10 @@ def extract_gold_answer(
     """
     Ищет эталонный answer в source_result.
 
-    Название критерия нормализуется через strip().
+    Название критерия нормализуется:
+    - удаляются пробелы в начале и конце;
+    - несколько пробелов заменяются одним;
+    - учитываются табуляции и переносы строк.
     """
 
     if not isinstance(source_result, list):
@@ -246,10 +262,14 @@ def extract_gold_answer(
             "gold_answer": None,
         }
 
+    normalized_criterion = normalize_category_name(criterion_name)
+
     matches = [
         item for item in source_result
         if isinstance(item, dict)
-        and str(item.get("name", "")).strip() == criterion_name.strip()
+        and normalize_category_name(
+            str(item.get("name", ""))
+        ) == normalized_criterion
     ]
 
     if not matches:
@@ -281,7 +301,6 @@ def extract_gold_answer(
         "status": "valid",
         "gold_answer": int(answer),
     }
-
 
 # ============================================================
 # DEBIT EVALUATION
