@@ -3,13 +3,14 @@ import json
 import logging
 import threading
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-
 from classifier.card_type_model import GigaChatCardTypeModel
+from classifier.card_free_model import GigaChatCardFreeModel
 from classifier.llm import GigaChatClient
 
 
@@ -18,21 +19,32 @@ from classifier.llm import GigaChatClient
 # ============================================================
 
 PROJECT_DIR = Path(__file__).resolve().parent
-
 INPUT_PATH = PROJECT_DIR / "predicts" / "pool_1_prepared.json"
 
 RESULTS_DIR = PROJECT_DIR / "results"
 RUNS_DIR = RESULTS_DIR / "runs"
 
 DEFAULT_WORKERS = 5
+MAX_RETRIES = 3
+MAX_ATTEMPTS = MAX_RETRIES + 1
 
 DEBIT_CATEGORY = (
     'Из диалога понятно, что сотрудник пытается продать "Дебетовую карту"'
 )
 
-DEFAULT_WORKERS = 5
-MAX_RETRIES = 3
-MAX_ATTEMPTS = MAX_RETRIES + 1
+# Дополнительные критерии, которые включаются в совместную проверку
+# в зависимости от двух флагов, возвращаемых CardFreeModel.
+CARD_FREE_ALL_CRITERIA = [
+    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты",
+    "Сотрудник озвучил преимущества СберКарты",
+    "Сотрудник озвучил корректно финальные преимущества Детской СберКарты",
+    "Сотрудник предложил клиенту ознакомиться с тарифами по Детской СберКарте",
+    "Сотрудник озвучил корректно финальные тарифы по Детской СберКарте",
+]
+
+CARD_FREE_ONLY_CRITERION = (
+    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты"
+)
 
 _thread_local = threading.local()
 
@@ -54,27 +66,18 @@ def setup_logging() -> None:
 # ============================================================
 
 def load_dataset(path: Path) -> list[dict[str, Any]]:
-    """Загружает исходный датасет."""
-
     if not path.exists():
-        raise FileNotFoundError(
-            f"Файл с данными не найден: {path}"
-        )
+        raise FileNotFoundError(f"Файл с данными не найден: {path}")
 
     with path.open("r", encoding="utf-8") as file:
         data = json.load(file)
 
     if not isinstance(data, list):
-        raise ValueError(
-            "Ожидался JSON-массив объектов."
-        )
+        raise ValueError("Ожидался JSON-массив объектов.")
 
     for index, record in enumerate(data):
         if not isinstance(record, dict):
-            raise ValueError(
-                f"Запись {index} не является JSON-объектом."
-            )
-
+            raise ValueError(f"Запись {index} не является JSON-объектом.")
         if "part_system_prompt" not in record:
             raise ValueError(
                 f"В записи {index} отсутствует part_system_prompt."
@@ -87,21 +90,22 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 # MODEL INITIALIZATION
 # ============================================================
 
-def get_model() -> GigaChatCardTypeModel:
-    """Возвращает экземпляр модели для текущего потока."""
+def get_models() -> tuple[GigaChatCardTypeModel, GigaChatCardFreeModel]:
+    """Создаёт по одному экземпляру каждой ноды на каждый поток."""
 
-    model = getattr(_thread_local, "model", None)
+    card_type_model = getattr(_thread_local, "card_type_model", None)
+    card_free_model = getattr(_thread_local, "card_free_model", None)
 
-    if model is None:
-        client = GigaChatClient()
+    if card_type_model is None or card_free_model is None:
+        # Отдельные клиенты исключают совместное использование одного
+        # экземпляра клиента двумя моделями в рамках потока.
+        card_type_model = GigaChatCardTypeModel(client=GigaChatClient())
+        card_free_model = GigaChatCardFreeModel(client=GigaChatClient())
 
-        model = GigaChatCardTypeModel(
-            client=client
-        )
+        _thread_local.card_type_model = card_type_model
+        _thread_local.card_free_model = card_free_model
 
-        _thread_local.model = model
-
-    return model
+    return card_type_model, card_free_model
 
 
 # ============================================================
@@ -109,86 +113,114 @@ def get_model() -> GigaChatCardTypeModel:
 # ============================================================
 
 def serialize_prediction(prediction: Any) -> dict:
-    """Преобразует результат Pydantic в обычный словарь."""
-
     if hasattr(prediction, "model_dump"):
         return prediction.model_dump()
-
     if hasattr(prediction, "dict"):
         return prediction.dict()
-
     if isinstance(prediction, dict):
         return prediction
+    raise TypeError("Неизвестный формат результата классификации.")
 
-    raise TypeError(
-        "Неизвестный формат результата классификации."
-    )
+
+# ============================================================
+# CONDITIONAL CRITERIA
+# ============================================================
+
+def get_active_additional_criteria(
+    card_free: bool,
+    children_card_free: bool,
+) -> list[str]:
+    """
+    Возвращает список дополнительных критериев по комбинации флагов.
+
+    true + true  -> все пять критериев;
+    true + false -> только критерий финальной стоимости;
+    false + любое значение -> дополнительных критериев нет.
+    """
+
+    if not card_free:
+        return []
+
+    if children_card_free:
+        return CARD_FREE_ALL_CRITERIA.copy()
+
+    return [CARD_FREE_ONLY_CRITERION]
+
+
+def get_active_criteria(
+    card_free: bool,
+    children_card_free: bool,
+) -> list[str]:
+    """Основной критерий всегда активен."""
+
+    return [
+        DEBIT_CATEGORY,
+        *get_active_additional_criteria(card_free, children_card_free),
+    ]
+
+
+# ============================================================
+# GOLD ANSWER EXTRACTION
+# ============================================================
+
+def extract_gold_answer(source_result: Any, criterion_name: str) -> dict:
+    """
+    Ищет эталонный answer в source_result.
+
+    Название критерия нормализуется через strip(), поскольку в исходных
+    данных name может содержать завершающие пробелы или переносы строк.
+    """
+
+    if not isinstance(source_result, list):
+        return {"status": "missing_category", "gold_answer": None}
+
+    matches = [
+        item for item in source_result
+        if isinstance(item, dict)
+        and str(item.get("name", "")).strip() == criterion_name.strip()
+    ]
+
+    if not matches:
+        return {"status": "missing_category", "gold_answer": None}
+
+    answers = {str(item.get("answer", "")).strip() for item in matches}
+
+    if len(answers) != 1:
+        return {"status": "ambiguous_answer", "gold_answer": None}
+
+    answer = answers.pop()
+    if answer not in {"0", "1"}:
+        return {"status": "invalid_answer", "gold_answer": None}
+
+    return {"status": "valid", "gold_answer": int(answer)}
 
 
 # ============================================================
 # DEBIT EVALUATION
 # ============================================================
 
-def evaluate_debit(predicted_card_type: str, source_result) -> dict:
-    """
-    Оценивает бинарную классификацию:
-    debit   -> положительный класс (1)
-    unknown -> отрицательный класс (0)
-    """
+def evaluate_debit(predicted_card_type: str, source_result: Any) -> dict:
+    """Оценивает debit=1 и unknown=0 по эталонному критерию."""
 
     if predicted_card_type not in {"debit", "unknown"}:
+        return {"status": "invalid_prediction", "is_correct": None}
+
+    gold_result = extract_gold_answer(source_result, DEBIT_CATEGORY)
+    if gold_result["status"] != "valid":
         return {
-            "status": "invalid_prediction",
+            "status": gold_result["status"],
             "is_correct": None,
         }
 
-    if not isinstance(source_result, list):
-        return {
-            "status": "missing_category",
-            "is_correct": None,
-        }
-
-    matching_categories = [
-        item
-        for item in source_result
-        if isinstance(item, dict)
-        and item.get("name") == DEBIT_CATEGORY
-    ]
-
-    if not matching_categories:
-        return {
-            "status": "missing_category",
-            "is_correct": None,
-        }
-
-    answers = {
-        str(item.get("answer"))
-        for item in matching_categories
-    }
-
-    if len(answers) != 1:
-        return {
-            "status": "ambiguous_answer",
-            "is_correct": None,
-        }
-
-    answer = answers.pop()
-
-    if answer not in {"0", "1"}:
-        return {
-            "status": "invalid_answer",
-            "is_correct": None,
-        }
-
-    predicted_answer = "1" if predicted_card_type == "debit" else "0"
-
-    is_correct = predicted_answer == answer
+    gold = gold_result["gold_answer"]
+    predicted = 1 if predicted_card_type == "debit" else 0
+    is_correct = predicted == gold
 
     return {
         "status": "correct" if is_correct else "incorrect",
         "is_correct": is_correct,
-        "gold_answer": int(answer),
-        "predicted_answer": int(predicted_answer),
+        "gold_answer": gold,
+        "predicted_answer": predicted,
     }
 
 
@@ -196,35 +228,53 @@ def evaluate_debit(predicted_card_type: str, source_result) -> dict:
 # RECORD PROCESSING
 # ============================================================
 
-
-def process_record(
-    index: int,
-    record: dict[str, Any],
-) -> dict[str, Any]:
-    """Обрабатывает одну запись с повторными попытками при ошибках."""
+def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
+    """Последовательно запускает обе ноды с повторными попытками."""
 
     record_id = record.get("id")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            model = get_model()
+            card_type_model, card_free_model = get_models()
 
-            prediction = model.classify(record)
-
-            prediction_dict = serialize_prediction(prediction)
+            # Нода 1: определение типа карты.
+            card_type_prediction = card_type_model.classify(record)
+            card_type_dict = serialize_prediction(card_type_prediction)
 
             predicted_card_type = str(
-                prediction_dict.get("card_type", "")
+                card_type_dict.get("card_type", "")
             ).strip().lower()
 
-            if predicted_card_type not in {
-                "debit",
-                "credit",
-                "unknown",
-            }:
+            if predicted_card_type not in {"debit", "credit", "unknown"}:
                 raise ValueError(
                     f"Неизвестный card_type: {predicted_card_type}"
                 )
+
+            # Нода 2: определение только двух флагов бесплатности.
+            card_free_prediction = card_free_model.classify(record)
+            card_free_dict = serialize_prediction(card_free_prediction)
+
+            card_free = card_free_dict.get("card_free")
+            children_card_free = card_free_dict.get("children_card_free")
+
+            if not isinstance(card_free, bool):
+                raise ValueError(
+                    "Нода CardFreeModel вернула некорректный card_free."
+                )
+            if not isinstance(children_card_free, bool):
+                raise ValueError(
+                    "Нода CardFreeModel вернула некорректный "
+                    "children_card_free."
+                )
+
+            active_additional_criteria = get_active_additional_criteria(
+                card_free=card_free,
+                children_card_free=children_card_free,
+            )
+            active_criteria = get_active_criteria(
+                card_free=card_free,
+                children_card_free=children_card_free,
+            )
 
             debit_evaluation = evaluate_debit(
                 predicted_card_type=predicted_card_type,
@@ -233,12 +283,8 @@ def process_record(
 
             if attempt > 1:
                 logging.info(
-                    "Запись %s (id=%s) успешно обработана "
-                    "с попытки %s/%s",
-                    index,
-                    record_id,
-                    attempt,
-                    MAX_ATTEMPTS,
+                    "Запись %s (id=%s) успешно обработана с попытки %s/%s",
+                    index, record_id, attempt, MAX_ATTEMPTS,
                 )
 
             return {
@@ -246,8 +292,15 @@ def process_record(
                 "id": record_id,
                 "status": "success",
                 "attempts": attempt,
-                "prediction": prediction_dict,
+                "prediction": {
+                    "card_type": card_type_dict,
+                    "card_free": card_free_dict,
+                },
                 "predicted_card_type": predicted_card_type,
+                "card_free": card_free,
+                "children_card_free": children_card_free,
+                "active_additional_criteria": active_additional_criteria,
+                "active_criteria": active_criteria,
                 "debit_evaluation": debit_evaluation,
                 "source_result": record.get("result"),
                 "error": None,
@@ -256,27 +309,16 @@ def process_record(
         except Exception as exc:
             if attempt < MAX_ATTEMPTS:
                 logging.warning(
-                    "Ошибка обработки записи %s (id=%s). "
-                    "Попытка %s/%s не удалась. "
-                    "Повторная попытка %s/%s. Ошибка: %s: %s",
-                    index,
-                    record_id,
-                    attempt,
-                    MAX_ATTEMPTS,
-                    attempt + 1,
-                    MAX_ATTEMPTS,
-                    type(exc).__name__,
-                    exc,
+                    "Ошибка обработки записи %s (id=%s), попытка %s/%s. "
+                    "Повтор: %s/%s. Ошибка: %s: %s",
+                    index, record_id, attempt, MAX_ATTEMPTS,
+                    attempt + 1, MAX_ATTEMPTS, type(exc).__name__, exc,
                 )
             else:
                 logging.exception(
-                    "Запись %s (id=%s) не обработана "
-                    "после %s попыток",
-                    index,
-                    record_id,
-                    MAX_ATTEMPTS,
+                    "Запись %s (id=%s) не обработана после %s попыток",
+                    index, record_id, MAX_ATTEMPTS,
                 )
-
                 return {
                     "index": index,
                     "id": record_id,
@@ -284,6 +326,10 @@ def process_record(
                     "attempts": attempt,
                     "prediction": None,
                     "predicted_card_type": None,
+                    "card_free": None,
+                    "children_card_free": None,
+                    "active_additional_criteria": None,
+                    "active_criteria": None,
                     "debit_evaluation": None,
                     "source_result": record.get("result"),
                     "error": f"{type(exc).__name__}: {exc}",
@@ -291,55 +337,17 @@ def process_record(
 
 
 # ============================================================
-# DEBIT METRICS
+# METRICS
 # ============================================================
 
-def calculate_debit_metrics(results: list[dict]) -> dict:
-    """
-    Рассчитывает метрики бинарной классификации:
-    debit   = 1
-    unknown = 0
-    """
+def calculate_binary_metrics(
+    scored_pairs: list[tuple[int, int]],
+) -> dict[str, Any]:
+    """Рассчитывает бинарные метрики по парам (gold, prediction)."""
 
-    successful_results = [
-        item
-        for item in results
-        if item.get("status") == "success"
-    ]
+    tp = fp = tn = fn = 0
 
-    from collections import Counter
-
-    logging.info("Статусы обработки:")
-    logging.info("%s", Counter(
-        item.get("status") for item in results
-    ))
-
-    logging.info("Статусы оценки:")
-    logging.info("%s", Counter(
-        item.get("debit_evaluation", {}).get("status")
-        for item in results
-        if item.get("status") == "success"
-    ))
-
-
-    scored_results = [
-        item
-        for item in successful_results
-        if item.get("debit_evaluation", {}).get("status")
-        in {"correct", "incorrect"}
-    ]
-
-    tp = 0
-    fp = 0
-    tn = 0
-    fn = 0
-
-    for item in scored_results:
-        evaluation = item["debit_evaluation"]
-
-        gold = evaluation["gold_answer"]
-        predicted = evaluation["predicted_answer"]
-
+    for gold, predicted in scored_pairs:
         if gold == 1 and predicted == 1:
             tp += 1
         elif gold == 0 and predicted == 1:
@@ -350,20 +358,16 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
             fn += 1
 
     total = tp + fp + tn + fn
-
     accuracy = (tp + tn) / total if total else None
     precision = tp / (tp + fp) if (tp + fp) else None
     recall = tp / (tp + fn) if (tp + fn) else None
 
-    f1 = (
-        2 * precision * recall / (precision + recall)
-        if precision is not None
-        and recall is not None
-        and (precision + recall) > 0
-        else 0.0 if precision == 0 or recall == 0 else None
-    )
-
-    unscored = len(successful_results) - len(scored_results)
+    if precision is None or recall is None:
+        f1 = None
+    elif precision + recall == 0:
+        f1 = 0.0
+    else:
+        f1 = 2 * precision * recall / (precision + recall)
 
     return {
         "total": total,
@@ -375,46 +379,68 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
         "precision": precision,
         "recall": recall,
         "f1": f1,
-        "unscored": unscored,
+    }
+
+
+def calculate_debit_metrics(results: list[dict]) -> dict:
+    """Метрики основной ноды; неоцениваемые ответы учитываются отдельно."""
+
+    successful = [item for item in results if item.get("status") == "success"]
+    evaluations = [
+        item.get("debit_evaluation") or {}
+        for item in successful
+    ]
+
+    scored_pairs = [
+        (evaluation["gold_answer"], evaluation["predicted_answer"])
+        for evaluation in evaluations
+        if evaluation.get("status") in {"correct", "incorrect"}
+    ]
+
+    status_counts = Counter(
+        evaluation.get("status", "missing")
+        for evaluation in evaluations
+    )
+
+    return {
+        **calculate_binary_metrics(scored_pairs),
+        "unscored": len(successful) - len(scored_pairs),
+        "evaluation_statuses": dict(status_counts),
+    }
+
+
+def calculate_activation_statistics(results: list[dict]) -> dict:
+    """Показывает, сколько записей активировали 5, 1 или 0 критериев."""
+
+    successful = [item for item in results if item.get("status") == "success"]
+    counts = Counter(
+        len(item.get("active_additional_criteria") or [])
+        for item in successful
+    )
+
+    return {
+        "records_with_5_additional_criteria": counts.get(5, 0),
+        "records_with_1_additional_criterion": counts.get(1, 0),
+        "records_with_0_additional_criteria": counts.get(0, 0),
     }
 
 
 # ============================================================
-# JSON SAVING
+# JSON SAVING / RUN HISTORY
 # ============================================================
 
 def save_json(path: Path, data: Any) -> None:
-    """Сохраняет JSON в UTF-8."""
-
-    path.parent.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    temp_path = path.with_suffix(
-        path.suffix + ".tmp"
-    )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp_path = path.with_suffix(path.suffix + ".tmp")
 
     with temp_path.open("w", encoding="utf-8") as file:
-        json.dump(
-            data,
-            file,
-            ensure_ascii=False,
-            indent=2,
-        )
-
+        json.dump(data, file, ensure_ascii=False, indent=2)
         file.write("\n")
 
     temp_path.replace(path)
 
 
-# ============================================================
-# RUN HISTORY
-# ============================================================
-
 def update_run_log(run_info: dict[str, Any]) -> None:
-    """Обновляет историю запусков."""
-
     log_path = RESULTS_DIR / "run_log.json"
 
     if log_path.exists():
@@ -433,6 +459,7 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "success": run_info["success"],
         "errors": run_info["errors"],
         "debit_metrics": run_info["debit_metrics"],
+        "activation_statistics": run_info["activation_statistics"],
         "run_file": run_info["run_file"],
     })
 
@@ -447,30 +474,15 @@ def run_evaluation(
     input_path: Path,
     workers: int = DEFAULT_WORKERS,
 ) -> Path:
-    """Запускает многопоточную обработку датасета."""
-
     if workers < 1:
-        raise ValueError(
-            "Количество потоков должно быть больше нуля."
-        )
+        raise ValueError("Количество потоков должно быть больше нуля.")
 
-    RESULTS_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
-
-    RUNS_DIR.mkdir(
-        parents=True,
-        exist_ok=True,
-    )
+    RESULTS_DIR.mkdir(parents=True, exist_ok=True)
+    RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
     dataset = load_dataset(input_path)
-
     started_at = datetime.now().astimezone()
-
-    run_id = started_at.strftime(
-        "run_%Y%m%d_%H%M%S_%f"
-    )
+    run_id = started_at.strftime("run_%Y%m%d_%H%M%S_%f")
 
     logging.info("Начало обработки")
     logging.info("Количество записей: %s", len(dataset))
@@ -479,70 +491,30 @@ def run_evaluation(
 
     results = []
 
-    # --------------------------------------------------------
-    # PARALLEL PROCESSING
-    # --------------------------------------------------------
-
-    with ThreadPoolExecutor(
-        max_workers=workers
-    ) as executor:
-
+    with ThreadPoolExecutor(max_workers=workers) as executor:
         futures = {
-            executor.submit(
-                process_record,
-                index,
-                record,
-            ): index
+            executor.submit(process_record, index, record): index
             for index, record in enumerate(dataset)
         }
 
         completed = 0
-
         for future in as_completed(futures):
-
             result = future.result()
-
             results.append(result)
-
             completed += 1
 
-            if (
-                completed % 10 == 0
-                or completed == len(dataset)
-            ):
-                logging.info(
-                    "Прогресс: %s/%s",
-                    completed,
-                    len(dataset),
-                )
+            if completed % 10 == 0 or completed == len(dataset):
+                logging.info("Прогресс: %s/%s", completed, len(dataset))
 
-    # Восстанавливаем исходный порядок записей.
-    results.sort(
-        key=lambda item: item["index"]
-    )
+    results.sort(key=lambda item: item["index"])
 
-    # --------------------------------------------------------
-    # STATISTICS
-    # --------------------------------------------------------
-
-    success_count = sum(
-        item["status"] == "success"
-        for item in results
-    )
-
-    error_count = sum(
-        item["status"] == "error"
-        for item in results
-    )
+    success_count = sum(item["status"] == "success" for item in results)
+    error_count = sum(item["status"] == "error" for item in results)
 
     debit_metrics = calculate_debit_metrics(results)
+    activation_statistics = calculate_activation_statistics(results)
 
     finished_at = datetime.now().astimezone()
-
-    # --------------------------------------------------------
-    # SAVE RESULTS
-    # --------------------------------------------------------
-
     run_file = RUNS_DIR / f"{run_id}.json"
 
     run_info = {
@@ -555,47 +527,35 @@ def run_evaluation(
         "success": success_count,
         "errors": error_count,
         "debit_metrics": debit_metrics,
+        "activation_statistics": activation_statistics,
+        "metrics_scope_note": (
+            "Пока рассчитаны метрики только основного критерия. "
+            "Пять дополнительных критериев активируются по флагам, "
+            "но их предсказания в текущей архитектуре отсутствуют."
+        ),
         "results": results,
     }
 
-    # Полные результаты текущего запуска.
-    save_json(
-        run_file,
-        run_info,
-    )
+    save_json(run_file, run_info)
+    save_json(RESULTS_DIR / "latest.json", run_info)
 
-    # Результаты последнего запуска.
-    save_json(
-        RESULTS_DIR / "latest.json",
-        run_info,
-    )
-
-    # История запусков.
     update_run_log({
         **run_info,
-        "run_file": str(
-            Path("runs") / run_file.name
-        ),
+        "run_file": str(Path("runs") / run_file.name),
     })
 
-    # --------------------------------------------------------
-    # FINAL LOG
-    # --------------------------------------------------------
-
     logging.info("-" * 50)
-    logging.info("БИНАРНАЯ ОЦЕНКА КЛАССИФИКАЦИИ")
+    logging.info("ОЦЕНКА ОСНОВНОГО КРИТЕРИЯ")
+    for metric in ("tp", "fp", "tn", "fn", "total", "unscored",
+                   "accuracy", "precision", "recall", "f1"):
+        logging.info("%s: %s", metric, debit_metrics.get(metric))
 
-    logging.info("TP: %s", debit_metrics["tp"])
-    logging.info("FP: %s", debit_metrics["fp"])
-    logging.info("TN: %s", debit_metrics["tn"])
-    logging.info("FN: %s", debit_metrics["fn"])
-    logging.info("Без оценки: %s", debit_metrics["unscored"])
-
-    logging.info("Accuracy: %s", debit_metrics["accuracy"])
-    logging.info("Precision: %s", debit_metrics["precision"])
-    logging.info("Recall: %s", debit_metrics["recall"])
-    logging.info("F1: %s", debit_metrics["f1"])
-
+    logging.info("Статистика активации дополнительных критериев: %s",
+                 activation_statistics)
+    logging.info(
+        "Метрики дополнительных критериев пока не рассчитаны: "
+        "для них нет предсказаний модели."
+    )
     logging.info("-" * 50)
     logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
@@ -609,35 +569,27 @@ def run_evaluation(
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Оценка модели определения типа карты."
+        description="Совместная обработка нод определения типа и бесплатности карты."
     )
-
     parser.add_argument(
         "--workers",
         type=int,
         default=DEFAULT_WORKERS,
         help="Количество параллельных потоков.",
     )
-
     parser.add_argument(
         "--input",
         type=Path,
         default=INPUT_PATH,
         help="Путь к исходному JSON.",
     )
-
     return parser.parse_args()
 
 
 def main():
     setup_logging()
-
     args = parse_args()
-
-    run_evaluation(
-        input_path=args.input,
-        workers=args.workers,
-    )
+    run_evaluation(input_path=args.input, workers=args.workers)
 
 
 if __name__ == "__main__":
