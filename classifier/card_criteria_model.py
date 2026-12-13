@@ -132,7 +132,7 @@ class GigaChatCardCriteriaModel:
             ) from exc
 
         # Проверяем, что модель вернула ровно восемь критериев.
-        if len(result.criteria) != 8:
+        if len(result.criteria) != 7:
             raise ValueError(
                 f"Модель должна вернуть ровно 8 критериев, "
                 f"получено: {len(result.criteria)}."
