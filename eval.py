@@ -444,51 +444,49 @@ def evaluate_criteria(
 
 def evaluate_overall(
     debit_evaluation: dict,
+    debit_card_cost_evaluation: dict,
     criteria_evaluation: dict,
 ) -> dict:
     """
-    Общая оценка девяти предсказаний:
-    1. Определение дебетовой карты.
-    2. Совпадение всех восьми критериев.
+    Общая оценка десяти предсказаний:
+    1. Определение типа карты.
+    2. Корректность финальной стоимости.
+    3. Восемь критериев Детской СберКарты.
     """
 
-    # Проверяем, что Golden для определения типа карты найден.
-    if debit_evaluation.get("status") not in {"correct", "incorrect"}:
-        return {
-            "status": "unscored",
-            "overall_score": None,
-        }
+    evaluations = [
+        debit_evaluation,
+        debit_card_cost_evaluation,
+        *criteria_evaluation.values(),
+    ]
 
-    # Проверяем, что Golden найден для всех восьми критериев.
     if any(
         item.get("status") not in {"correct", "incorrect"}
-        for item in criteria_evaluation.values()
+        for item in evaluations
     ):
         return {
             "status": "unscored",
             "overall_score": None,
         }
 
-    # Все девять сравнений должны быть правильными.
-    all_correct = (
-        debit_evaluation["is_correct"]
-        and all(
-            item["is_correct"]
-            for item in criteria_evaluation.values()
-        )
+    all_correct = all(
+        item["is_correct"]
+        for item in evaluations
     )
 
     return {
         "status": "scored",
         "overall_score": int(all_correct),
         "debit_correct": debit_evaluation["is_correct"],
+        "debit_card_cost_correct": (
+            debit_card_cost_evaluation["is_correct"]
+        ),
         "criteria_correct": sum(
             item["is_correct"]
             for item in criteria_evaluation.values()
         ),
-        "total_comparisons": 9,
+        "total_comparisons": 10,
     }
-
 
 # ============================================================
 # RECORD PROCESSING
@@ -571,6 +569,7 @@ def process_record(
 
             overall_evaluation = evaluate_overall(
                 debit_evaluation=debit_evaluation,
+                debit_card_cost_evaluation=debit_card_cost_evaluation,
                 criteria_evaluation=criteria_evaluation,
             )
 
