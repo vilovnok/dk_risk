@@ -32,7 +32,7 @@ class GigaChatCardCriteriaModel:
         input_data: dict[str, Any],
     ) -> CardCriteriaResult:
         """
-        Оценивает восемь критериев Детской СберКарты по диалогу.
+        Оценивает семь критериев Детской СберКарты по диалогу.
 
         Ожидает входной объект с полями:
         - id
@@ -131,10 +131,10 @@ class GigaChatCardCriteriaModel:
                 f"CardCriteriaResult: {exc}"
             ) from exc
 
-        # Проверяем, что модель вернула ровно восемь критериев.
+        # Проверяем, что модель вернула ровно семь критериев.
         if len(result.criteria) != 7:
             raise ValueError(
-                f"Модель должна вернуть ровно 8 критериев, "
+                f"Модель должна вернуть ровно 7 критериев, "
                 f"получено: {len(result.criteria)}."
             )
 

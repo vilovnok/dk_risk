@@ -30,11 +30,17 @@ class CardCriterionResult(BaseModel):
             "Если answer = 0, поле должно быть пустой строкой."
         )
     )
+    reason: str = Field(
+        description=(
+            "Объяснение принятого решения по критерию. "
+            "Обязательно заполняется независимо от значения answer."
+        )
+    )
 
 
 class CardCriteriaResult(BaseModel):
     """Результат оценки всех критериев Детской СберКарты."""
 
     criteria: list[CardCriterionResult] = Field(
-        description="Список оценок всех восьми критериев Детской СберКарты."
+        description="Список оценок всех семи критериев Детской СберКарты."
     )
