@@ -234,22 +234,25 @@ def collect_errors(results: list[dict]) -> list[dict]:
     errors = []
 
     for item in results:
-        evaluation = item.get("overall_evaluation") or {}
-
-        if evaluation.get("status") != "scored":
+        if item.get("status") != "success":
             continue
 
-        if evaluation.get("overall_score") != 0:
+        overall = item.get("overall_evaluation") or {}
+
+        if overall.get("status") == "scored" and overall.get("overall_score") == 1:
+            continue
+
+        if overall.get("status") not in {"unscored", "scored"}:
             continue
 
         errors.append({
-            "index": item["index"],
-            "golden": item["source_result"],
-            "active_criteria": item["active_criteria"],
+            "id": item.get("id"),
+            "dialog": item.get("dialog"),
+            "golden": item.get("source_result"),
+            "active_criteria": item.get("active_criteria", []),
         })
 
     return errors
-
 
 # ============================================================
 # RECORD PROCESSING
@@ -338,6 +341,8 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 "overall_evaluation": overall_evaluation,
                 "source_result": record.get("result"),
                 "error": None,
+                "id": record.get("id"),
+                "dialog": record.get("dialog"),
             }
 
         except Exception as exc:
@@ -723,6 +728,14 @@ def run_evaluation(
         ),
         "results": results,
     }
+
+    errors = collect_errors(results)
+
+    errors_file = RUNS_DIR / f"{run_id}_errors.json"
+    save_json(errors_file, errors)
+
+    logging.info("Количество записей с ошибками: %s", len(errors))
+    logging.info("Файл с ошибками: %s", errors_file)
 
     save_json(run_file, run_info)
     save_json(RESULTS_DIR / "latest.json", run_info)
