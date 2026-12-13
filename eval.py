@@ -148,15 +148,23 @@ def get_active_additional_criteria(
 
 
 def get_active_criteria(
+    card_type: str,
     card_free: bool,
     children_card_free: bool,
 ) -> list[str]:
-    """Основной критерий всегда активен."""
+    criteria = []
 
-    return [
-        DEBIT_CATEGORY,
-        *get_active_additional_criteria(card_free, children_card_free),
-    ]
+    if card_type == "debit":
+        criteria.append(DEBIT_CATEGORY)
+
+    criteria.extend(
+        get_active_additional_criteria(
+            card_free=card_free,
+            children_card_free=children_card_free,
+        )
+    )
+
+    return criteria
 
 
 # ============================================================
@@ -245,7 +253,7 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 card_type_dict.get("card_type", "")
             ).strip().lower()
 
-            if predicted_card_type not in {"debit", "credit", "unknown"}:
+            if predicted_card_type not in {"debit", "unknown"}:
                 raise ValueError(
                     f"Неизвестный card_type: {predicted_card_type}"
                 )
