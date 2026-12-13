@@ -211,11 +211,6 @@ def validate_card_criteria(
                 f"Поле mention должно быть строкой: {name}"
             )
 
-        if answer == 0:
-            raise ValueError(
-                f"Для answer=0 поле mention должно быть пустым: {name}"
-            )
-
         reason = item.get("reason")
 
         if not isinstance(reason, str):
