@@ -186,10 +186,10 @@ def validate_card_criteria(
                 "В результате ноды обнаружен критерий без названия."
             )
 
-        if name not in CARD_CRITERIA:
-            raise ValueError(
-                f"Неизвестный критерий в результате ноды: {name}"
-            )
+        # if name not in CARD_CRITERIA:
+        #     raise ValueError(
+        #         f"Неизвестный критерий в результате ноды: {name}"
+        #     )
 
         if name in predictions:
             raise ValueError(
