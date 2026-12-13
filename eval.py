@@ -280,6 +280,7 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 children_card_free=children_card_free,
             )
             active_criteria = get_active_criteria(
+                card_type=predicted_card_type,
                 card_free=card_free,
                 children_card_free=children_card_free,
             )
