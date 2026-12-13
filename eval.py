@@ -1099,23 +1099,6 @@ def run_evaluation(
             )
 
     logging.info("-" * 50)
-    logging.info("ОБЩАЯ ОЦЕНКА ПО ВОСЬМИ КРИТЕРИЯМ")
-
-    for metric in (
-        "total",
-        "scored",
-        "unscored",
-        "score_1",
-        "score_0",
-        "overall_accuracy",
-    ):
-        logging.info(
-            "%s: %s",
-            metric,
-            overall_metrics.get(metric),
-        )
-
-    logging.info("-" * 50)
     logging.info("МЕТРИКИ КОРРЕКТНОСТИ ФИНАЛЬНОЙ СТОИМОСТИ ДЕБЕТОВОЙ КАРТЫ")
 
     for metric in (
@@ -1136,9 +1119,25 @@ def run_evaluation(
             debit_card_cost_metrics.get(metric),
         )
 
+    logging.info("-" * 50)
+    logging.info("ОБЩАЯ ОЦЕНКА ПО ВСЕМ ДЕСЯТИ ПРЕДСКАЗАНИЯМ")
+
+    for metric in (
+        "total",
+        "scored",
+        "unscored",
+        "score_1",
+        "score_0",
+        "overall_accuracy",
+    ):
+        logging.info(
+            "%s: %s",
+            metric,
+            overall_metrics.get(metric),
+        )
+
     logging.info("=" * 50)
     logging.info("Результаты: %s", run_file)
-
 
 
 
