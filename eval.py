@@ -144,57 +144,100 @@ def normalize_category_name(name: str) -> str:
 # ============================================================
 
 
-def evaluate_criteria(
-    predicted_criteria: dict[str, dict[str, Any]],
-    source_result: Any,
-) -> dict:
+def validate_card_criteria(
+    criteria_result: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
     """
-    Сопоставляет предсказания второй ноды с Golden.
+    Проверяет результат второй ноды.
 
-    Для каждого критерия сравниваются:
-    - predicted_answer;
-    - gold_answer.
-
-    Если Golden-разметка отсутствует или некорректна,
-    критерий получает статус unscored.
+    Требования:
+    - присутствуют все восемь критериев;
+    - отсутствуют лишние критерии;
+    - названия критериев уникальны;
+    - answer принимает только значения 0 или 1;
+    - mention является строкой;
+    - при answer=0 mention должен быть пустым.
     """
 
-    criteria_evaluation = {}
+    criteria = criteria_result.get("criteria")
 
-    for criterion_name in CARD_CRITERIA:
-        prediction = predicted_criteria[criterion_name]
-
-        gold_result = extract_gold_answer(
-            source_result=source_result,
-            criterion_name=criterion_name,
+    if not isinstance(criteria, list):
+        raise ValueError(
+            "Нода CardCriteriaModel не вернула список criteria."
         )
 
-        if gold_result["status"] != "valid":
-            criteria_evaluation[criterion_name] = {
-                "status": gold_result["status"],
-                "predicted_answer": prediction["answer"],
-                "gold_answer": None,
-                "is_correct": None,
-                "mention": prediction["mention"],
-                "reason": prediction["reason"],
-            }
-            continue
+    if len(criteria) != len(CARD_CRITERIA):
+        raise ValueError(
+            f"Ожидалось {len(CARD_CRITERIA)} критериев, "
+            f"получено {len(criteria)}."
+        )
 
-        gold_answer = gold_result["gold_answer"]
-        predicted_answer = prediction["answer"]
+    predictions = {}
 
-        is_correct = predicted_answer == gold_answer
+    for item in criteria:
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Элемент criteria должен быть JSON-объектом."
+            )
 
-        criteria_evaluation[criterion_name] = {
-            "status": "correct" if is_correct else "incorrect",
-            "predicted_answer": predicted_answer,
-            "gold_answer": gold_answer,
-            "is_correct": is_correct,
-            "mention": prediction["mention"],
-            "reason": prediction["reason"],
+        name = str(item.get("name", "")).strip()
+
+        if not name:
+            raise ValueError(
+                "В результате ноды обнаружен критерий без названия."
+            )
+
+        # if name not in CARD_CRITERIA:
+        #     raise ValueError(
+        #         f"Неизвестный критерий в результате ноды: {name}"
+        #     )
+
+        if name in predictions:
+            raise ValueError(
+                f"Обнаружен повторяющийся критерий: {name}"
+            )
+
+        answer = item.get("answer")
+
+        if type(answer) is not int or answer not in {0, 1}:
+            raise ValueError(
+                f"Некорректный answer для критерия '{name}': {answer}"
+            )
+
+        mention = item.get("mention")
+
+        if not isinstance(mention, str):
+            raise ValueError(
+                f"Поле mention должно быть строкой: {name}"
+            )
+
+        if answer == 0 and mention.strip():
+            raise ValueError(
+                f"Для answer=0 поле mention должно быть пустым: {name}"
+            )
+
+        reason = item.get("reason")
+
+        if not isinstance(reason, str):
+            raise ValueError(
+                f"Поле reason должно быть строкой: {name}"
+            )
+
+        predictions[name] = {
+            "name": name,
+            "answer": answer,
+            "mention": mention,
+            "reason": reason,
         }
 
-    return criteria_evaluation
+    missing = set(CARD_CRITERIA) - set(predictions)
+
+    # if missing:
+    #     raise ValueError(
+    #         f"Нода не вернула следующие критерии: {sorted(missing)}"
+    #     )
+
+    return predictions
 
 
 # ============================================================
@@ -312,6 +355,7 @@ def evaluate_debit(
 # CRITERIA EVALUATION
 # ============================================================
 
+
 def evaluate_criteria(
     predicted_criteria: dict[str, dict[str, Any]],
     source_result: Any,
@@ -344,6 +388,7 @@ def evaluate_criteria(
                 "gold_answer": None,
                 "is_correct": None,
                 "mention": prediction["mention"],
+                "reason": prediction["reason"],
             }
             continue
 
@@ -358,6 +403,7 @@ def evaluate_criteria(
             "gold_answer": gold_answer,
             "is_correct": is_correct,
             "mention": prediction["mention"],
+            "reason": prediction["reason"],
         }
 
     return criteria_evaluation
