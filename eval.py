@@ -397,24 +397,27 @@ def evaluate_criteria(
     return criteria_evaluation
 
 
+
 def evaluate_overall(
     debit_evaluation: dict,
     criteria_evaluation: dict,
 ) -> dict:
     """
-    Общая оценка:
+    Общая оценка девяти предсказаний:
     1. Определение дебетовой карты.
     2. Совпадение всех восьми критериев.
     """
 
-    if debit_evaluation["status"] != "scored":
+    # Проверяем, что Golden для определения типа карты найден.
+    if debit_evaluation.get("status") not in {"correct", "incorrect"}:
         return {
             "status": "unscored",
             "overall_score": None,
         }
 
+    # Проверяем, что Golden найден для всех восьми критериев.
     if any(
-        item["status"] != "scored"
+        item.get("status") not in {"correct", "incorrect"}
         for item in criteria_evaluation.values()
     ):
         return {
@@ -422,13 +425,17 @@ def evaluate_overall(
             "overall_score": None,
         }
 
-    all_correct = debit_evaluation["is_correct"] and all(
-        item["is_correct"]
-        for item in criteria_evaluation.values()
+    # Все девять сравнений должны быть правильными.
+    all_correct = (
+        debit_evaluation["is_correct"]
+        and all(
+            item["is_correct"]
+            for item in criteria_evaluation.values()
+        )
     )
 
     return {
-        "status": "success",
+        "status": "scored",
         "overall_score": int(all_correct),
         "debit_correct": debit_evaluation["is_correct"],
         "criteria_correct": sum(
@@ -437,6 +444,7 @@ def evaluate_overall(
         ),
         "total_comparisons": 9,
     }
+
 
 # ============================================================
 # RECORD PROCESSING
