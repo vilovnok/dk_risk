@@ -36,9 +36,8 @@ DEBIT_CATEGORY = (
 # в зависимости от двух флагов, возвращаемых CardFreeModel.
 CARD_FREE_ALL_CRITERIA = [
     "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты",
-    "Сотрудник озвучил преимущества СберКарты",
+    "Сотрудник озвучил преимущества Детской СберКарты",
     "Сотрудник озвучил корректно финальные преимущества Детской СберКарты",
-    "Сотрудник предложил клиенту ознакомиться с тарифами по Детской СберКарте",
     "Сотрудник озвучил корректно финальные тарифы по Детской СберКарте",
 ]
 
@@ -230,6 +229,26 @@ def evaluate_debit(predicted_card_type: str, source_result: Any) -> dict:
         "gold_answer": gold,
         "predicted_answer": predicted,
     }
+
+def collect_errors(results: list[dict]) -> list[dict]:
+    errors = []
+
+    for item in results:
+        evaluation = item.get("overall_evaluation") or {}
+
+        if evaluation.get("status") != "scored":
+            continue
+
+        if evaluation.get("overall_score") != 0:
+            continue
+
+        errors.append({
+            "index": item["index"],
+            "golden": item["source_result"],
+            "active_criteria": item["active_criteria"],
+        })
+
+    return errors
 
 
 # ============================================================
@@ -746,6 +765,14 @@ def run_evaluation(
             metric,
             overall_metrics.get(metric),
         )
+
+    errors = collect_errors(results)
+
+    save_json(
+        RUNS_DIR / f"{run_id}_errors.json",
+        errors,
+    )
+
 
     return run_file
 
