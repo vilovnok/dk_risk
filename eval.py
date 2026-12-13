@@ -1,3 +1,4 @@
+
 import argparse
 import json
 import logging
@@ -10,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from classifier.card_type_model import GigaChatCardTypeModel
-from classifier.card_free_model import GigaChatCardFreeModel
+from dk_risk.classifier.card_criteria_model import GigaChatCardCriteriaModel
 from classifier.llm import GigaChatClient
 
 
@@ -32,18 +33,16 @@ DEBIT_CATEGORY = (
     'Из диалога понятно, что сотрудник пытается продать "Дебетовую карту"'
 )
 
-# Дополнительные критерии, которые включаются в совместную проверку
-# в зависимости от двух флагов, возвращаемых CardFreeModel.
-CARD_FREE_ALL_CRITERIA = [
-    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты",
+CARD_CRITERIA = [
     "Сотрудник озвучил преимущества Детской СберКарты",
     "Сотрудник озвучил корректно финальные преимущества Детской СберКарты",
+    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты",
+    "Сотрудник предложил клиенту ознакомиться с тарифами по Детской СберКарте",
     "Сотрудник озвучил корректно финальные тарифы по Детской СберКарте",
+    "Сотрудник озвучил корректно финальные условия по Детской СберКарте",
+    "Сотрудник озвучил возможности Детской СберКарты",
+    "Сотрудник озвучил корректно финальные возможности Детской СберКарты",
 ]
-
-CARD_FREE_ONLY_CRITERION = (
-    "Сотрудник озвучил корректно финальную стоимость карты/Сберкарты"
-)
 
 _thread_local = threading.local()
 
@@ -77,6 +76,7 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
     for index, record in enumerate(data):
         if not isinstance(record, dict):
             raise ValueError(f"Запись {index} не является JSON-объектом.")
+
         if "part_system_prompt" not in record:
             raise ValueError(
                 f"В записи {index} отсутствует part_system_prompt."
@@ -89,22 +89,32 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 # MODEL INITIALIZATION
 # ============================================================
 
-def get_models() -> tuple[GigaChatCardTypeModel, GigaChatCardFreeModel]:
+def get_models() -> tuple[
+    GigaChatCardTypeModel,
+    GigaChatCardCriteriaModel,
+]:
     """Создаёт по одному экземпляру каждой ноды на каждый поток."""
 
     card_type_model = getattr(_thread_local, "card_type_model", None)
-    card_free_model = getattr(_thread_local, "card_free_model", None)
+    card_criteria_model = getattr(
+        _thread_local,
+        "card_criteria_model",
+        None,
+    )
 
-    if card_type_model is None or card_free_model is None:
-        # Отдельные клиенты исключают совместное использование одного
-        # экземпляра клиента двумя моделями в рамках потока.
-        card_type_model = GigaChatCardTypeModel(client=GigaChatClient())
-        card_free_model = GigaChatCardFreeModel(client=GigaChatClient())
+    if card_type_model is None or card_criteria_model is None:
+        card_type_model = GigaChatCardTypeModel(
+            client=GigaChatClient()
+        )
+
+        card_criteria_model = GigaChatCardCriteriaModel(
+            client=GigaChatClient()
+        )
 
         _thread_local.card_type_model = card_type_model
-        _thread_local.card_free_model = card_free_model
+        _thread_local.card_criteria_model = card_criteria_model
 
-    return card_type_model, card_free_model
+    return card_type_model, card_criteria_model
 
 
 # ============================================================
@@ -114,72 +124,127 @@ def get_models() -> tuple[GigaChatCardTypeModel, GigaChatCardFreeModel]:
 def serialize_prediction(prediction: Any) -> dict:
     if hasattr(prediction, "model_dump"):
         return prediction.model_dump()
+
     if hasattr(prediction, "dict"):
         return prediction.dict()
+
     if isinstance(prediction, dict):
         return prediction
+
     raise TypeError("Неизвестный формат результата классификации.")
 
 
 # ============================================================
-# CONDITIONAL CRITERIA
+# PREDICTION VALIDATION
 # ============================================================
 
-def get_active_additional_criteria(
-    card_free: bool,
-    children_card_free: bool,
-) -> list[str]:
+def validate_card_criteria(
+    criteria_result: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
     """
-    Возвращает список дополнительных критериев по комбинации флагов.
+    Проверяет результат второй ноды.
 
-    true + true  -> все пять критериев;
-    true + false -> только критерий финальной стоимости;
-    false + любое значение -> дополнительных критериев нет.
+    Требования:
+    - присутствуют все восемь критериев;
+    - отсутствуют лишние критерии;
+    - названия критериев уникальны;
+    - answer принимает только значения 0 или 1;
+    - mention является строкой;
+    - при answer=0 mention должен быть пустым.
     """
 
-    if not card_free:
-        return []
+    criteria = criteria_result.get("criteria")
 
-    if children_card_free:
-        return CARD_FREE_ALL_CRITERIA.copy()
-
-    return [CARD_FREE_ONLY_CRITERION]
-
-
-def get_active_criteria(
-    card_type: str,
-    card_free: bool,
-    children_card_free: bool,
-) -> list[str]:
-    criteria = []
-
-    if card_type == "debit":
-        criteria.append(DEBIT_CATEGORY)
-
-    criteria.extend(
-        get_active_additional_criteria(
-            card_free=card_free,
-            children_card_free=children_card_free,
+    if not isinstance(criteria, list):
+        raise ValueError(
+            "Нода CardCriteriaModel не вернула список criteria."
         )
-    )
 
-    return criteria
+    if len(criteria) != len(CARD_CRITERIA):
+        raise ValueError(
+            f"Ожидалось {len(CARD_CRITERIA)} критериев, "
+            f"получено {len(criteria)}."
+        )
+
+    predictions = {}
+
+    for item in criteria:
+        if not isinstance(item, dict):
+            raise ValueError(
+                "Элемент criteria должен быть JSON-объектом."
+            )
+
+        name = str(item.get("name", "")).strip()
+
+        if not name:
+            raise ValueError(
+                "В результате ноды обнаружен критерий без названия."
+            )
+
+        if name not in CARD_CRITERIA:
+            raise ValueError(
+                f"Неизвестный критерий в результате ноды: {name}"
+            )
+
+        if name in predictions:
+            raise ValueError(
+                f"Обнаружен повторяющийся критерий: {name}"
+            )
+
+        answer = item.get("answer")
+
+        if type(answer) is not int or answer not in {0, 1}:
+            raise ValueError(
+                f"Некорректный answer для критерия '{name}': {answer}"
+            )
+
+        mention = item.get("mention")
+
+        if not isinstance(mention, str):
+            raise ValueError(
+                f"Поле mention должно быть строкой: {name}"
+            )
+
+        if answer == 0 and mention.strip():
+            raise ValueError(
+                f"Для answer=0 поле mention должно быть пустым: {name}"
+            )
+
+        predictions[name] = {
+            "name": name,
+            "answer": answer,
+            "mention": mention,
+        }
+
+    missing = set(CARD_CRITERIA) - set(predictions)
+
+    if missing:
+        raise ValueError(
+            f"Нода не вернула следующие критерии: {sorted(missing)}"
+        )
+
+    return predictions
 
 
 # ============================================================
 # GOLD ANSWER EXTRACTION
 # ============================================================
 
-def extract_gold_answer(source_result: Any, criterion_name: str) -> dict:
+def extract_gold_answer(
+    source_result: Any,
+    criterion_name: str,
+) -> dict:
     """
     Ищет эталонный answer в source_result.
 
-    Название критерия нормализуется через strip(), поскольку в исходных
-    данных name может содержать завершающие пробелы или переносы строк.
+    Название критерия нормализуется через strip().
     """
 
     if not isinstance(source_result, list):
-        return {"status": "missing_category", "gold_answer": None}
+        return {
+            "status": "missing_category",
+            "gold_answer": None,
+        }
 
     matches = [
         item for item in source_result
@@ -188,31 +253,57 @@ def extract_gold_answer(source_result: Any, criterion_name: str) -> dict:
     ]
 
     if not matches:
-        return {"status": "missing_category", "gold_answer": None}
+        return {
+            "status": "missing_category",
+            "gold_answer": None,
+        }
 
-    answers = {str(item.get("answer", "")).strip() for item in matches}
+    answers = {
+        str(item.get("answer", "")).strip()
+        for item in matches
+    }
 
     if len(answers) != 1:
-        return {"status": "ambiguous_answer", "gold_answer": None}
+        return {
+            "status": "ambiguous_answer",
+            "gold_answer": None,
+        }
 
     answer = answers.pop()
-    if answer not in {"0", "1"}:
-        return {"status": "invalid_answer", "gold_answer": None}
 
-    return {"status": "valid", "gold_answer": int(answer)}
+    if answer not in {"0", "1"}:
+        return {
+            "status": "invalid_answer",
+            "gold_answer": None,
+        }
+
+    return {
+        "status": "valid",
+        "gold_answer": int(answer),
+    }
 
 
 # ============================================================
 # DEBIT EVALUATION
 # ============================================================
 
-def evaluate_debit(predicted_card_type: str, source_result: Any) -> dict:
+def evaluate_debit(
+    predicted_card_type: str,
+    source_result: Any,
+) -> dict:
     """Оценивает debit=1 и unknown=0 по эталонному критерию."""
 
     if predicted_card_type not in {"debit", "unknown"}:
-        return {"status": "invalid_prediction", "is_correct": None}
+        return {
+            "status": "invalid_prediction",
+            "is_correct": None,
+        }
 
-    gold_result = extract_gold_answer(source_result, DEBIT_CATEGORY)
+    gold_result = extract_gold_answer(
+        source_result,
+        DEBIT_CATEGORY,
+    )
+
     if gold_result["status"] != "valid":
         return {
             "status": gold_result["status"],
@@ -221,6 +312,7 @@ def evaluate_debit(predicted_card_type: str, source_result: Any) -> dict:
 
     gold = gold_result["gold_answer"]
     predicted = 1 if predicted_card_type == "debit" else 0
+
     is_correct = predicted == gold
 
     return {
@@ -230,44 +322,123 @@ def evaluate_debit(predicted_card_type: str, source_result: Any) -> dict:
         "predicted_answer": predicted,
     }
 
-def collect_errors(results: list[dict]) -> list[dict]:
-    errors = []
 
-    for item in results:
-        if item.get("status") != "success":
+# ============================================================
+# CRITERIA EVALUATION
+# ============================================================
+
+def evaluate_criteria(
+    predicted_criteria: dict[str, dict[str, Any]],
+    source_result: Any,
+) -> dict:
+    """
+    Сопоставляет предсказания второй ноды с Golden.
+
+    Для каждого критерия сравниваются:
+    - predicted_answer;
+    - gold_answer.
+
+    Если Golden-разметка отсутствует или некорректна,
+    критерий получает статус unscored.
+    """
+
+    criteria_evaluation = {}
+
+    for criterion_name in CARD_CRITERIA:
+        prediction = predicted_criteria[criterion_name]
+
+        gold_result = extract_gold_answer(
+            source_result=source_result,
+            criterion_name=criterion_name,
+        )
+
+        if gold_result["status"] != "valid":
+            criteria_evaluation[criterion_name] = {
+                "status": gold_result["status"],
+                "predicted_answer": prediction["answer"],
+                "gold_answer": None,
+                "is_correct": None,
+                "mention": prediction["mention"],
+            }
             continue
 
-        overall = item.get("overall_evaluation") or {}
+        gold_answer = gold_result["gold_answer"]
+        predicted_answer = prediction["answer"]
 
-        if overall.get("status") == "scored" and overall.get("overall_score") == 1:
-            continue
+        is_correct = predicted_answer == gold_answer
 
-        if overall.get("status") not in {"unscored", "scored"}:
-            continue
+        criteria_evaluation[criterion_name] = {
+            "status": "correct" if is_correct else "incorrect",
+            "predicted_answer": predicted_answer,
+            "gold_answer": gold_answer,
+            "is_correct": is_correct,
+            "mention": prediction["mention"],
+        }
 
-        errors.append({
-            "id": item.get("id"),
-            "dialog": item.get("dialog"),
-            "golden": item.get("source_result"),
-            "active_criteria": item.get("active_criteria", []),
-        })
+    return criteria_evaluation
 
-    return errors
+
+def evaluate_overall(
+    debit_evaluation: dict,
+    criteria_evaluation: dict,
+) -> dict:
+    """
+    Общая оценка:
+    1. Определение дебетовой карты.
+    2. Совпадение всех восьми критериев.
+    """
+
+    if debit_evaluation["status"] != "scored":
+        return {
+            "status": "unscored",
+            "overall_score": None,
+        }
+
+    if any(
+        item["status"] != "scored"
+        for item in criteria_evaluation.values()
+    ):
+        return {
+            "status": "unscored",
+            "overall_score": None,
+        }
+
+    all_correct = debit_evaluation["is_correct"] and all(
+        item["is_correct"]
+        for item in criteria_evaluation.values()
+    )
+
+    return {
+        "status": "success",
+        "overall_score": int(all_correct),
+        "debit_correct": debit_evaluation["is_correct"],
+        "criteria_correct": sum(
+            item["is_correct"]
+            for item in criteria_evaluation.values()
+        ),
+        "total_comparisons": 9,
+    }
 
 # ============================================================
 # RECORD PROCESSING
 # ============================================================
 
-def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
-    """Последовательно запускает обе ноды с повторными попытками."""
+def process_record(
+    index: int,
+    record: dict[str, Any],
+) -> dict[str, Any]:
+    """Последовательно запускает две ноды с повторными попытками."""
 
     record_id = record.get("id")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            card_type_model, card_free_model = get_models()
+            card_type_model, card_criteria_model = get_models()
 
+            # ------------------------------------------------
             # Нода 1: определение типа карты.
+            # ------------------------------------------------
+
             card_type_prediction = card_type_model.classify(record)
             card_type_dict = serialize_prediction(card_type_prediction)
 
@@ -280,47 +451,48 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                     f"Неизвестный card_type: {predicted_card_type}"
                 )
 
-            # Нода 2: определение только двух флагов бесплатности.
-            card_free_prediction = card_free_model.classify(record)
-            card_free_dict = serialize_prediction(card_free_prediction)
+            # ------------------------------------------------
+            # Нода 2: оценка восьми критериев Детской СберКарты.
+            # ------------------------------------------------
 
-            card_free = card_free_dict.get("card_free")
-            children_card_free = card_free_dict.get("children_card_free")
-
-            if not isinstance(card_free, bool):
-                raise ValueError(
-                    "Нода CardFreeModel вернула некорректный card_free."
-                )
-            if not isinstance(children_card_free, bool):
-                raise ValueError(
-                    "Нода CardFreeModel вернула некорректный "
-                    "children_card_free."
-                )
-
-            active_additional_criteria = get_active_additional_criteria(
-                card_free=card_free,
-                children_card_free=children_card_free,
+            card_criteria_prediction = card_criteria_model.classify(record)
+            card_criteria_dict = serialize_prediction(
+                card_criteria_prediction
             )
-            active_criteria = get_active_criteria(
-                card_type=predicted_card_type,
-                card_free=card_free,
-                children_card_free=children_card_free,
+
+            predicted_criteria = validate_card_criteria(
+                card_criteria_dict
             )
+
+            # ------------------------------------------------
+            # Сопоставление с Golden.
+            # ------------------------------------------------
+
+            source_result = record.get("result")
 
             debit_evaluation = evaluate_debit(
                 predicted_card_type=predicted_card_type,
-                source_result=record.get("result"),
+                source_result=source_result,
+            )
+
+            criteria_evaluation = evaluate_criteria(
+                predicted_criteria=predicted_criteria,
+                source_result=source_result,
             )
 
             overall_evaluation = evaluate_overall(
-                active_criteria=active_criteria,
-                source_result=record.get("result"),
+                debit_evaluation=debit_evaluation,
+                criteria_evaluation=criteria_evaluation,
             )
 
             if attempt > 1:
                 logging.info(
-                    "Запись %s (id=%s) успешно обработана с попытки %s/%s",
-                    index, record_id, attempt, MAX_ATTEMPTS,
+                    "Запись %s (id=%s) успешно обработана "
+                    "с попытки %s/%s",
+                    index,
+                    record_id,
+                    attempt,
+                    MAX_ATTEMPTS,
                 )
 
             return {
@@ -328,36 +500,46 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                 "id": record_id,
                 "status": "success",
                 "attempts": attempt,
+
                 "prediction": {
                     "card_type": card_type_dict,
-                    "card_free": card_free_dict,
+                    "card_criteria": card_criteria_dict,
                 },
+
                 "predicted_card_type": predicted_card_type,
-                "card_free": card_free,
-                "children_card_free": children_card_free,
-                "active_additional_criteria": active_additional_criteria,
-                "active_criteria": active_criteria,
+                "predicted_criteria": predicted_criteria,
+
                 "debit_evaluation": debit_evaluation,
+                "criteria_evaluation": criteria_evaluation,
                 "overall_evaluation": overall_evaluation,
-                "source_result": record.get("result"),
-                "error": None,
-                "id": record.get("id"),
+
+                "source_result": source_result,
                 "dialog": record.get("dialog"),
+                "error": None,
             }
 
         except Exception as exc:
             if attempt < MAX_ATTEMPTS:
                 logging.warning(
-                    "Ошибка обработки записи %s (id=%s), попытка %s/%s. "
-                    "Повтор: %s/%s. Ошибка: %s: %s",
-                    index, record_id, attempt, MAX_ATTEMPTS,
-                    attempt + 1, MAX_ATTEMPTS, type(exc).__name__, exc,
+                    "Ошибка обработки записи %s (id=%s), "
+                    "попытка %s/%s. Повтор: %s/%s. Ошибка: %s: %s",
+                    index,
+                    record_id,
+                    attempt,
+                    MAX_ATTEMPTS,
+                    attempt + 1,
+                    MAX_ATTEMPTS,
+                    type(exc).__name__,
+                    exc,
                 )
             else:
                 logging.exception(
                     "Запись %s (id=%s) не обработана после %s попыток",
-                    index, record_id, MAX_ATTEMPTS,
+                    index,
+                    record_id,
+                    MAX_ATTEMPTS,
                 )
+
                 return {
                     "index": index,
                     "id": record_id,
@@ -365,13 +547,12 @@ def process_record(index: int, record: dict[str, Any]) -> dict[str, Any]:
                     "attempts": attempt,
                     "prediction": None,
                     "predicted_card_type": None,
-                    "card_free": None,
-                    "children_card_free": None,
-                    "active_additional_criteria": None,
-                    "active_criteria": None,
+                    "predicted_criteria": None,
                     "debit_evaluation": None,
+                    "criteria_evaluation": None,
                     "overall_evaluation": None,
                     "source_result": record.get("result"),
+                    "dialog": record.get("dialog"),
                     "error": f"{type(exc).__name__}: {exc}",
                 }
 
@@ -398,6 +579,7 @@ def calculate_binary_metrics(
             fn += 1
 
     total = tp + fp + tn + fn
+
     accuracy = (tp + tn) / total if total else None
     precision = tp / (tp + fp) if (tp + fp) else None
     recall = tp / (tp + fn) if (tp + fn) else None
@@ -423,16 +605,23 @@ def calculate_binary_metrics(
 
 
 def calculate_debit_metrics(results: list[dict]) -> dict:
-    """Метрики основной ноды; неоцениваемые ответы учитываются отдельно."""
+    """Рассчитывает метрики первой ноды."""
 
-    successful = [item for item in results if item.get("status") == "success"]
+    successful = [
+        item for item in results
+        if item.get("status") == "success"
+    ]
+
     evaluations = [
         item.get("debit_evaluation") or {}
         for item in successful
     ]
 
     scored_pairs = [
-        (evaluation["gold_answer"], evaluation["predicted_answer"])
+        (
+            evaluation["gold_answer"],
+            evaluation["predicted_answer"],
+        )
         for evaluation in evaluations
         if evaluation.get("status") in {"correct", "incorrect"}
     ]
@@ -449,14 +638,51 @@ def calculate_debit_metrics(results: list[dict]) -> dict:
     }
 
 
-def calculate_overall_metrics(results: list[dict]) -> dict:
-    """
-    Рассчитывает общую оценку по всем успешно обработанным записям.
+def calculate_criteria_metrics(results: list[dict]) -> dict:
+    """Рассчитывает отдельные метрики для каждого из восьми критериев."""
 
-    overall_score:
-        1 -> все активные критерии имеют answer=1;
-        0 -> хотя бы один активный критерий имеет answer=0.
-    """
+    metrics = {}
+
+    for criterion_name in CARD_CRITERIA:
+        scored_pairs = []
+        status_counts = Counter()
+
+        for item in results:
+            if item.get("status") != "success":
+                continue
+
+            evaluation = (
+                item.get("criteria_evaluation") or {}
+            ).get(criterion_name)
+
+            if not evaluation:
+                status_counts["missing_prediction"] += 1
+                continue
+
+            status = evaluation.get("status")
+            status_counts[status or "missing"] += 1
+
+            if status in {"correct", "incorrect"}:
+                scored_pairs.append((
+                    evaluation["gold_answer"],
+                    evaluation["predicted_answer"],
+                ))
+
+        metrics[criterion_name] = {
+            **calculate_binary_metrics(scored_pairs),
+            "unscored": sum(
+                count
+                for status, count in status_counts.items()
+                if status not in {"correct", "incorrect"}
+            ),
+            "evaluation_statuses": dict(status_counts),
+        }
+
+    return metrics
+
+
+def calculate_overall_metrics(results: list[dict]) -> dict:
+    """Агрегирует общие оценки записей."""
 
     successful = [
         item for item in results
@@ -488,38 +714,52 @@ def calculate_overall_metrics(results: list[dict]) -> dict:
     score_1 = score_counts.get(1, 0)
     score_0 = score_counts.get(0, 0)
 
-    overall_score_rate = (
-        score_1 / total_scored
-        if total_scored
-        else None
-    )
-
     return {
         "total": len(successful),
         "scored": total_scored,
         "unscored": len(successful) - total_scored,
         "score_1": score_1,
         "score_0": score_0,
-        "overall_score_rate": overall_score_rate,
+        "overall_accuracy": (
+            score_1 / total_scored
+            if total_scored
+            else None
+        ),
         "evaluation_statuses": dict(status_counts),
     }
 
 
+# ============================================================
+# ERROR COLLECTION
+# ============================================================
 
-def calculate_activation_statistics(results: list[dict]) -> dict:
-    """Показывает, сколько записей активировали 5, 1 или 0 критериев."""
+def collect_errors(results: list[dict]) -> list[dict]:
+    """Собирает записи с ошибками классификации или Golden-разметки."""
 
-    successful = [item for item in results if item.get("status") == "success"]
-    counts = Counter(
-        len(item.get("active_additional_criteria") or [])
-        for item in successful
-    )
+    errors = []
 
-    return {
-        "records_with_5_additional_criteria": counts.get(5, 0),
-        "records_with_1_additional_criterion": counts.get(1, 0),
-        "records_with_0_additional_criteria": counts.get(0, 0),
-    }
+    for item in results:
+        if item.get("status") != "success":
+            continue
+
+        overall = item.get("overall_evaluation") or {}
+
+        if (
+            overall.get("status") == "scored"
+            and overall.get("overall_score") == 1
+        ):
+            continue
+
+        errors.append({
+            "id": item.get("id"),
+            "dialog": item.get("dialog"),
+            "golden": item.get("source_result"),
+            "prediction": item.get("prediction"),
+            "criteria_evaluation": item.get("criteria_evaluation"),
+            "overall_evaluation": overall,
+        })
+
+    return errors
 
 
 # ============================================================
@@ -556,103 +796,12 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "success": run_info["success"],
         "errors": run_info["errors"],
         "debit_metrics": run_info["debit_metrics"],
+        "criteria_metrics": run_info["criteria_metrics"],
         "overall_metrics": run_info["overall_metrics"],
-        "activation_statistics": run_info["activation_statistics"],
         "run_file": run_info["run_file"],
     })
 
     save_json(log_path, run_log)
-    
-
-def evaluate_overall(
-    active_criteria: list[str],
-    source_result: Any,
-) -> dict:
-    """
-    Формирует итоговую оценку записи на основе answer
-    всех критериев из active_criteria.
-
-    Правила:
-    - все answer = 1 -> overall_score = 1;
-    - хотя бы один answer = 0 -> overall_score = 0;
-    - отсутствующий или некорректный критерий -> unscored;
-    - пустой active_criteria -> no_active_criteria.
-    """
-
-    if not active_criteria:
-        return {
-            "status": "no_active_criteria",
-            "overall_score": None,
-            "total_criteria": 0,
-            "matched_criteria": 0,
-            "positive_criteria": 0,
-            "negative_criteria": 0,
-            "criteria_evaluation": [],
-        }
-
-    criteria_evaluation = []
-    has_invalid_criteria = False
-
-    for criterion_name in active_criteria:
-        gold_result = extract_gold_answer(
-            source_result=source_result,
-            criterion_name=criterion_name,
-        )
-
-        criterion_result = {
-            "name": criterion_name,
-            "status": gold_result["status"],
-            "gold_answer": gold_result.get("gold_answer"),
-        }
-
-        if gold_result["status"] != "valid":
-            has_invalid_criteria = True
-
-        criteria_evaluation.append(criterion_result)
-
-    matched_criteria = sum(
-        item["status"] == "valid"
-        for item in criteria_evaluation
-    )
-
-    positive_criteria = sum(
-        item["gold_answer"] == 1
-        for item in criteria_evaluation
-        if item["status"] == "valid"
-    )
-
-    negative_criteria = sum(
-        item["gold_answer"] == 0
-        for item in criteria_evaluation
-        if item["status"] == "valid"
-    )
-
-    # Если хотя бы один критерий невозможно проверить,
-    # итоговая оценка записи не рассчитывается.
-    if has_invalid_criteria:
-        return {
-            "status": "unscored",
-            "overall_score": None,
-            "total_criteria": len(active_criteria),
-            "matched_criteria": matched_criteria,
-            "positive_criteria": positive_criteria,
-            "negative_criteria": negative_criteria,
-            "criteria_evaluation": criteria_evaluation,
-        }
-
-    # Все критерии найдены и имеют корректные ответы.
-    overall_score = int(negative_criteria == 0)
-
-    return {
-        "status": "scored",
-        "overall_score": overall_score,
-        "total_criteria": len(active_criteria),
-        "matched_criteria": matched_criteria,
-        "positive_criteria": positive_criteria,
-        "negative_criteria": negative_criteria,
-        "criteria_evaluation": criteria_evaluation,
-    }
-
 
 
 # ============================================================
@@ -670,6 +819,7 @@ def run_evaluation(
     RUNS_DIR.mkdir(parents=True, exist_ok=True)
 
     dataset = load_dataset(input_path)
+
     started_at = datetime.now().astimezone()
     run_id = started_at.strftime("run_%Y%m%d_%H%M%S_%f")
 
@@ -687,22 +837,34 @@ def run_evaluation(
         }
 
         completed = 0
+
         for future in as_completed(futures):
             result = future.result()
             results.append(result)
             completed += 1
 
             if completed % 10 == 0 or completed == len(dataset):
-                logging.info("Прогресс: %s/%s", completed, len(dataset))
+                logging.info(
+                    "Прогресс: %s/%s",
+                    completed,
+                    len(dataset),
+                )
 
     results.sort(key=lambda item: item["index"])
 
-    success_count = sum(item["status"] == "success" for item in results)
-    error_count = sum(item["status"] == "error" for item in results)
+    success_count = sum(
+        item["status"] == "success"
+        for item in results
+    )
+
+    error_count = sum(
+        item["status"] == "error"
+        for item in results
+    )
 
     debit_metrics = calculate_debit_metrics(results)
+    criteria_metrics = calculate_criteria_metrics(results)
     overall_metrics = calculate_overall_metrics(results)
-    activation_statistics = calculate_activation_statistics(results)
 
     finished_at = datetime.now().astimezone()
     run_file = RUNS_DIR / f"{run_id}.json"
@@ -716,16 +878,21 @@ def run_evaluation(
         "total": len(dataset),
         "success": success_count,
         "errors": error_count,
+
         "debit_metrics": debit_metrics,
+        "criteria_metrics": criteria_metrics,
         "overall_metrics": overall_metrics,
-        "activation_statistics": activation_statistics,
+
         "metrics_scope_note": (
-            "debit_metrics оценивает первую ноду по основному критерию. "
-            "overall_metrics агрегирует результаты сопоставления всех "
-            "активных критериев с Golden. Итоговая оценка записи равна 1, "
-            "если все активные критерии имеют answer=1, иначе 0. "
-            "Это агрегированная оценка, а не классическая Accuracy."
+            "debit_metrics оценивает первую ноду по критерию определения "
+            "дебетовой карты. criteria_metrics содержит отдельные "
+            "бинарные метрики второй ноды по каждому из восьми критериев. "
+            "overall_metrics показывает долю записей, в которых все "
+            "восемь предсказаний совпали с Golden. Записи с отсутствующей "
+            "или неоднозначной Golden-разметкой хотя бы по одному "
+            "критерию исключаются из общей оценки."
         ),
+
         "results": results,
     }
 
@@ -734,7 +901,7 @@ def run_evaluation(
     errors_file = RUNS_DIR / f"{run_id}_errors.json"
     save_json(errors_file, errors)
 
-    logging.info("Количество записей с ошибками: %s", len(errors))
+    logging.info("Количество записей с ошибками классификации: %s", len(errors))
     logging.info("Файл с ошибками: %s", errors_file)
 
     save_json(run_file, run_info)
@@ -745,25 +912,57 @@ def run_evaluation(
         "run_file": str(Path("runs") / run_file.name),
     })
 
-    logging.info("-" * 50)
-    logging.info("ОЦЕНКА ОСНОВНОГО КРИТЕРИЯ")
-    for metric in ("tp", "fp", "tn", "fn", "total", "unscored",
-                   "accuracy", "precision", "recall", "f1"):
-        logging.info("%s: %s", metric, debit_metrics.get(metric))
+    # --------------------------------------------------------
+    # LOGGING METRICS
+    # --------------------------------------------------------
 
-    logging.info("Статистика активации дополнительных критериев: %s",
-                 activation_statistics)
-    logging.info(
-        "Метрики дополнительных критериев пока не рассчитаны: "
-        "для них нет предсказаний модели."
-    )
-    logging.info("-" * 50)
-    logging.info("Результаты: %s", run_file)
     logging.info("=" * 50)
+    logging.info("МЕТРИКИ ОПРЕДЕЛЕНИЯ ТИПА КАРТЫ")
 
+    for metric in (
+        "tp",
+        "fp",
+        "tn",
+        "fn",
+        "total",
+        "unscored",
+        "accuracy",
+        "precision",
+        "recall",
+        "f1",
+    ):
+        logging.info(
+            "%s: %s",
+            metric,
+            debit_metrics.get(metric),
+        )
 
     logging.info("-" * 50)
-    logging.info("ОБЩАЯ ОЦЕНКА ПО АКТИВНЫМ КРИТЕРИЯМ")
+    logging.info("МЕТРИКИ КРИТЕРИЕВ ДЕТСКОЙ СБЕРКАРТЫ")
+
+    for criterion_name, metric in criteria_metrics.items():
+        logging.info("Критерий: %s", criterion_name)
+
+        for metric_name in (
+            "total",
+            "tp",
+            "fp",
+            "tn",
+            "fn",
+            "unscored",
+            "accuracy",
+            "precision",
+            "recall",
+            "f1",
+        ):
+            logging.info(
+                "  %s: %s",
+                metric_name,
+                metric.get(metric_name),
+            )
+
+    logging.info("-" * 50)
+    logging.info("ОБЩАЯ ОЦЕНКА ПО ВОСЬМИ КРИТЕРИЯМ")
 
     for metric in (
         "total",
@@ -771,7 +970,7 @@ def run_evaluation(
         "unscored",
         "score_1",
         "score_0",
-        "overall_score_rate",
+        "overall_accuracy",
     ):
         logging.info(
             "%s: %s",
@@ -779,13 +978,8 @@ def run_evaluation(
             overall_metrics.get(metric),
         )
 
-    errors = collect_errors(results)
-
-    save_json(
-        RUNS_DIR / f"{run_id}_errors.json",
-        errors,
-    )
-
+    logging.info("=" * 50)
+    logging.info("Результаты: %s", run_file)
 
     return run_file
 
@@ -796,27 +990,37 @@ def run_evaluation(
 
 def parse_args():
     parser = argparse.ArgumentParser(
-        description="Совместная обработка нод определения типа и бесплатности карты."
+        description=(
+            "Совместная обработка нод определения типа карты "
+            "и оценки критериев Детской СберКарты."
+        )
     )
+
     parser.add_argument(
         "--workers",
         type=int,
         default=DEFAULT_WORKERS,
         help="Количество параллельных потоков.",
     )
+
     parser.add_argument(
         "--input",
         type=Path,
         default=INPUT_PATH,
         help="Путь к исходному JSON.",
     )
+
     return parser.parse_args()
 
 
 def main():
     setup_logging()
     args = parse_args()
-    run_evaluation(input_path=args.input, workers=args.workers)
+
+    run_evaluation(
+        input_path=args.input,
+        workers=args.workers,
+    )
 
 
 if __name__ == "__main__":

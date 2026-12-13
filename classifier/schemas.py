@@ -15,15 +15,26 @@ class CardTypeResult(BaseModel):
     )
 
 
-class CardFreeResult(BaseModel):
-    """Результат определения бесплатности банковской карты."""
+class CardCriterionResult(BaseModel):
+    """Результат оценки одного критерия."""
 
-    card_free: bool = Field(
-        description="Указано ли в диалоге, что банковская карта бесплатная."
+    name: str = Field(
+        description="Точное название критерия."
     )
-    children_card_free: bool = Field(
-        description="Указано ли в диалоге, что Детская СберКарта бесплатная."
+    answer: Literal[0, 1] = Field(
+        description="1 — критерий выполнен, 0 — критерий не выполнен."
     )
-    reason: str = Field(
-        description="Краткое объяснение принятого решения."
+    mention: str = Field(
+        description=(
+            "Цитата из диалога, подтверждающая выполнение критерия. "
+            "Если answer = 0, поле должно быть пустой строкой."
+        )
+    )
+
+
+class CardCriteriaResult(BaseModel):
+    """Результат оценки всех критериев Детской СберКарты."""
+
+    criteria: list[CardCriterionResult] = Field(
+        description="Список оценок всех восьми критериев Детской СберКарты."
     )

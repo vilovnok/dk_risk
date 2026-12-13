@@ -6,19 +6,19 @@ from typing import Any, Protocol
 from pydantic import ValidationError
 
 from classifier.llm import GigaChatClient
-from classifier.schemas import CardFreeResult
-from classifier.prompts.children_card_free_prompt import build_system_prompt
+from classifier.schemas import CardCriteriaResult
+from dk_risk.classifier.prompts.card_criteria_kids_model import build_system_prompt
 
 
-class CardFreeModel(Protocol):
-    """Интерфейс модели определения бесплатности банковской карты."""
+class CardCriteriaModel(Protocol):
+    """Интерфейс модели оценки критериев Детской СберКарты."""
 
-    def classify(self, input_data: dict[str, Any]) -> CardFreeResult:
+    def classify(self, input_data: dict[str, Any]) -> CardCriteriaResult:
         ...
 
 
-class GigaChatCardFreeModel:
-    """Модель определения бесплатности банковской карты с помощью LLM."""
+class GigaChatCardCriteriaModel:
+    """Модель оценки критериев Детской СберКарты с помощью LLM."""
 
     def __init__(
         self,
@@ -30,9 +30,9 @@ class GigaChatCardFreeModel:
     def classify(
         self,
         input_data: dict[str, Any],
-    ) -> CardFreeResult:
+    ) -> CardCriteriaResult:
         """
-        Определяет бесплатность банковской и детской карты по диалогу.
+        Оценивает восемь критериев Детской СберКарты по диалогу.
 
         Ожидает входной объект с полями:
         - id
@@ -98,7 +98,7 @@ class GigaChatCardFreeModel:
 """
 
     @staticmethod
-    def _parse_response(response: str) -> CardFreeResult:
+    def _parse_response(response: str) -> CardCriteriaResult:
         """Разбирает и валидирует JSON-ответ модели."""
 
         cleaned_response = response.strip()
@@ -124,9 +124,26 @@ class GigaChatCardFreeModel:
             )
 
         try:
-            return CardFreeResult.model_validate(parsed_response)
+            result = CardCriteriaResult.model_validate(parsed_response)
         except ValidationError as exc:
             raise ValueError(
-                f"Ответ модели не соответствует схеме CardFreeResult: "
-                f"{exc}"
+                f"Ответ модели не соответствует схеме "
+                f"CardCriteriaResult: {exc}"
             ) from exc
+
+        # Проверяем, что модель вернула ровно восемь критериев.
+        if len(result.criteria) != 8:
+            raise ValueError(
+                f"Модель должна вернуть ровно 8 критериев, "
+                f"получено: {len(result.criteria)}."
+            )
+
+        # Проверяем отсутствие дублирующихся названий.
+        names = [criterion.name for criterion in result.criteria]
+
+        if len(names) != len(set(names)):
+            raise ValueError(
+                "Ответ модели содержит дублирующиеся критерии."
+            )
+
+        return result
