@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from classifier.card_type_model import GigaChatCardTypeModel
-from dk_risk.classifier.card_criteria_model import GigaChatCardCriteriaModel
+from classifier.card_criteria_model import GigaChatCardCriteriaModel
 from classifier.llm import GigaChatClient
 
 
