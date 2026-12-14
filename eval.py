@@ -386,11 +386,6 @@ def validate_criteria(
 import re
 
 
-def normalize_category_name(name: str) -> str:
-    """Нормализует название категории."""
-    return re.sub(r"\s+", " ", name).strip()
-
-
 def extract_gold_answer(
     source_result: Any,
     criterion_name: str,
