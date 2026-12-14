@@ -1193,6 +1193,19 @@ def run_evaluation(
         criterion_names=REMAINING_CRITERIA,
         evaluation_field="additional_criteria_evaluation",
     )
+
+    # Временно
+    criterion_name = (
+        "Сотрудник сказал, если карта/Сберкарта "
+        "заблокирована/не используется клиентом необходимо закрыть ее счет"
+    )
+
+    logging.info(
+        "Статусы проблемного критерия: %s",
+        additional_criteria_metrics[criterion_name]["evaluation_statuses"],
+    )
+
+
     overall_metrics = calculate_overall_metrics(results)
 
     finished_at = datetime.now().astimezone()
