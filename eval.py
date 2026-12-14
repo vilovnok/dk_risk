@@ -523,6 +523,121 @@ def evaluate_debit(
 # CRITERIA EVALUATION
 # ============================================================
 
+def calculate_group_metrics(
+    metric_groups: dict[str, list[dict[str, Any]]],
+) -> dict[str, dict[str, Any]]:
+    """
+    Рассчитывает групповые метрики на основе метрик отдельных критериев.
+
+    Macro Precision / Recall / F1 / Specificity:
+    - рассчитываются как среднее по критериям;
+    - неопределённые значения исключаются;
+    - F1 = 0 учитывается как полноценное значение.
+
+    CPR:
+    - доля правильных предсказаний среди всех оценённых
+      предсказаний группы.
+    """
+
+    group_metrics = {}
+
+    for group_name, criteria_metrics in metric_groups.items():
+        precisions = []
+        recalls = []
+        f1_scores = []
+        specificities = []
+
+        total_tp = 0
+        total_fp = 0
+        total_tn = 0
+        total_fn = 0
+        total_unscored = 0
+
+        for metric in criteria_metrics:
+            tp = metric["tp"]
+            fp = metric["fp"]
+            tn = metric["tn"]
+            fn = metric["fn"]
+
+            total_tp += tp
+            total_fp += fp
+            total_tn += tn
+            total_fn += fn
+            total_unscored += metric.get("unscored", 0)
+
+            # Precision: исключаем критерии без положительных предсказаний.
+            if tp + fp > 0:
+                precisions.append(tp / (tp + fp))
+
+            # Recall: исключаем критерии без положительных примеров Golden.
+            if tp + fn > 0:
+                recalls.append(tp / (tp + fn))
+
+            # F1: учитываем FP-only и FN-only случаи как F1 = 0.
+            f1_denominator = 2 * tp + fp + fn
+
+            if f1_denominator > 0:
+                f1_scores.append(
+                    2 * tp / f1_denominator
+                )
+
+            # Specificity: исключаем критерии без отрицательных примеров.
+            if tn + fp > 0:
+                specificities.append(
+                    tn / (tn + fp)
+                )
+
+        scored_predictions = (
+            total_tp + total_fp + total_tn + total_fn
+        )
+
+        correct_predictions = total_tp + total_tn
+
+        group_metrics[group_name] = {
+            "criteria_total": len(criteria_metrics),
+
+            "macro_precision": (
+                sum(precisions) / len(precisions)
+                if precisions else None
+            ),
+            "macro_precision_criteria": len(precisions),
+
+            "macro_recall": (
+                sum(recalls) / len(recalls)
+                if recalls else None
+            ),
+            "macro_recall_criteria": len(recalls),
+
+            "macro_f1": (
+                sum(f1_scores) / len(f1_scores)
+                if f1_scores else None
+            ),
+            "macro_f1_criteria": len(f1_scores),
+
+            "mean_specificity": (
+                sum(specificities) / len(specificities)
+                if specificities else None
+            ),
+            "specificity_criteria": len(specificities),
+
+            "cpr": (
+                correct_predictions / scored_predictions
+                if scored_predictions else None
+            ),
+
+            "scored_predictions": scored_predictions,
+            "unscored_predictions": total_unscored,
+
+            "tp": total_tp,
+            "fp": total_fp,
+            "tn": total_tn,
+            "fn": total_fn,
+            "correct_predictions": correct_predictions,
+        }
+
+    return group_metrics
+
+
 
 def evaluate_criteria(
     predicted_criteria: dict[str, dict[str, Any]],
@@ -1117,6 +1232,7 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "additional_criteria_metrics": run_info["additional_criteria_metrics"],
         "overall_metrics": run_info["overall_metrics"],
         "debit_card_cost_metrics": run_info["debit_card_cost_metrics"],
+        "group_metrics": run_info["group_metrics"],
         "run_file": run_info["run_file"],
     })
 
@@ -1198,6 +1314,24 @@ def run_evaluation(
         evaluation_field="additional_criteria_evaluation",
     )
 
+
+    # --------------------------------------------------------
+    # Групповые метрики
+    # --------------------------------------------------------
+
+    group_metrics = calculate_group_metrics({
+        "Тип карты и стоимость дебетовой карты": [
+            debit_metrics,
+            debit_card_cost_metrics,
+        ],
+        "Критерии Детской СберКарты": list(
+            criteria_metrics.values()
+        ),
+        "Остальные критерии": list(
+            additional_criteria_metrics.values()
+        ),
+    })
+
     # Временно
 
     # Диагностика Golden для проблемного критерия
@@ -1260,6 +1394,7 @@ def run_evaluation(
         "additional_criteria_metrics": additional_criteria_metrics,
         "overall_metrics": overall_metrics,
         "debit_card_cost_metrics": debit_card_cost_metrics,
+        "group_metrics": group_metrics,
 
         "metrics_scope_note": (
             "debit_metrics оценивает первую ноду по критерию определения "
@@ -1386,6 +1521,36 @@ def run_evaluation(
             metric,
             debit_card_cost_metrics.get(metric),
         )
+
+    logging.info("-" * 50)
+    logging.info("ГРУППОВЫЕ МЕТРИКИ")
+
+    for group_name, metrics in group_metrics.items():
+        logging.info("Группа: %s", group_name)
+
+        for metric_name in (
+            "criteria_total",
+            "macro_precision",
+            "macro_precision_criteria",
+            "macro_recall",
+            "macro_recall_criteria",
+            "macro_f1",
+            "macro_f1_criteria",
+            "mean_specificity",
+            "specificity_criteria",
+            "cpr",
+            "scored_predictions",
+            "unscored_predictions",
+            "tp",
+            "fp",
+            "tn",
+            "fn",
+        ):
+            logging.info(
+                "  %s: %s",
+                metric_name,
+                metrics.get(metric_name),
+            )
 
     logging.info("-" * 50)
     logging.info("ОБЩАЯ ОЦЕНКА ПО ВСЕМ 31 ПРЕДСКАЗАНИЯМ")
