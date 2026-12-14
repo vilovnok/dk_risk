@@ -543,7 +543,10 @@ def evaluate_criteria(
     criteria_evaluation = {}
 
     for criterion_name in criterion_names:
-        prediction = predicted_criteria[criterion_name]
+        normalized_criterion_name = normalize_category_name(
+            criterion_name
+        )
+        prediction = predicted_criteria[normalized_criterion_name]
 
         gold_result = extract_gold_answer(
             source_result=source_result,
