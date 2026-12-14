@@ -46,10 +46,9 @@ class CardCriterionResult(BaseModel):
         )
     )
 
-
 class CardCriteriaResult(BaseModel):
-    """Результат оценки всех критериев Детской СберКарты."""
+    """Результат оценки критериев СберКарты."""
 
     criteria: list[CardCriterionResult] = Field(
-        description="Список оценок всех семи критериев Детской СберКарты."
+        description="Список оценок критериев СберКарты."
     )

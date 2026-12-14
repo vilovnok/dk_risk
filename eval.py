@@ -14,6 +14,8 @@ from classifier.card_type_model import GigaChatCardTypeModel
 from classifier.card_criteria_model import GigaChatCardCriteriaModel
 from classifier.llm import GigaChatClient
 
+from classifier.card_add_criteria_model import GigaChatCardAddCriteriaModel
+from classifier.prompts.card_add_criteria import REMAINING_CRITERIA
 
 # ============================================================
 # CONFIGURATION
@@ -95,17 +97,31 @@ def load_dataset(path: Path) -> list[dict[str, Any]]:
 def get_models() -> tuple[
     GigaChatCardTypeModel,
     GigaChatCardCriteriaModel,
+    GigaChatCardAddCriteriaModel,
 ]:
     """Создаёт по одному экземпляру каждой ноды на каждый поток."""
 
-    card_type_model = getattr(_thread_local, "card_type_model", None)
+    card_type_model = getattr(
+        _thread_local,
+        "card_type_model",
+        None,
+    )
     card_criteria_model = getattr(
         _thread_local,
         "card_criteria_model",
         None,
     )
+    card_add_criteria_model = getattr(
+        _thread_local,
+        "card_add_criteria_model",
+        None,
+    )
 
-    if card_type_model is None or card_criteria_model is None:
+    if (
+        card_type_model is None
+        or card_criteria_model is None
+        or card_add_criteria_model is None
+    ):
         card_type_model = GigaChatCardTypeModel(
             client=GigaChatClient()
         )
@@ -114,10 +130,19 @@ def get_models() -> tuple[
             client=GigaChatClient()
         )
 
+        card_add_criteria_model = GigaChatCardAddCriteriaModel(
+            client=GigaChatClient()
+        )
+
         _thread_local.card_type_model = card_type_model
         _thread_local.card_criteria_model = card_criteria_model
+        _thread_local.card_add_criteria_model = card_add_criteria_model
 
-    return card_type_model, card_criteria_model
+    return (
+        card_type_model,
+        card_criteria_model,
+        card_add_criteria_model,
+    )
 
 
 # ============================================================
@@ -147,78 +172,186 @@ def normalize_category_name(name: str) -> str:
 # ============================================================
 
 
-def validate_card_criteria(
+# def validate_card_criteria(
+#     criteria_result: dict[str, Any],
+# ) -> dict[str, dict[str, Any]]:
+#     """
+#     Проверяет результат второй ноды.
+
+#     Требования:
+#     - присутствуют все восемь критериев;
+#     - отсутствуют лишние критерии;
+#     - названия критериев уникальны;
+#     - answer принимает только значения 0 или 1;
+#     - mention является строкой;
+#     - при answer=0 mention должен быть пустым.
+#     """
+
+#     criteria = criteria_result.get("criteria")
+
+#     if not isinstance(criteria, list):
+#         raise ValueError(
+#             "Нода CardCriteriaModel не вернула список criteria."
+#         )
+
+#     if len(criteria) != len(CARD_CRITERIA):
+#         raise ValueError(
+#             f"Ожидалось {len(CARD_CRITERIA)} критериев, "
+#             f"получено {len(criteria)}."
+#         )
+
+#     predictions = {}
+
+#     for item in criteria:
+#         if not isinstance(item, dict):
+#             raise ValueError(
+#                 "Элемент criteria должен быть JSON-объектом."
+#             )
+
+#         name = str(item.get("name", "")).strip()
+
+#         if not name:
+#             raise ValueError(
+#                 "В результате ноды обнаружен критерий без названия."
+#             )
+
+#         # if name not in CARD_CRITERIA:
+#         #     raise ValueError(
+#         #         f"Неизвестный критерий в результате ноды: {name}"
+#         #     )
+
+#         if name in predictions:
+#             raise ValueError(
+#                 f"Обнаружен повторяющийся критерий: {name}"
+#             )
+
+#         answer = item.get("answer")
+
+#         if type(answer) is not int or answer not in {0, 1}:
+#             raise ValueError(
+#                 f"Некорректный answer для критерия '{name}': {answer}"
+#             )
+
+#         mention = item.get("mention")
+
+#         if not isinstance(mention, str):
+#             raise ValueError(
+#                 f"Поле mention должно быть строкой: {name}"
+#             )
+
+#         reason = item.get("reason")
+
+#         if not isinstance(reason, str):
+#             raise ValueError(
+#                 f"Поле reason должно быть строкой: {name}"
+#             )
+
+#         predictions[name] = {
+#             "name": name,
+#             "answer": answer,
+#             "mention": mention,
+#             "reason": reason,
+#         }
+
+#     missing = set(CARD_CRITERIA) - set(predictions)
+
+#     # if missing:
+#     #     raise ValueError(
+#     #         f"Нода не вернула следующие критерии: {sorted(missing)}"
+#     #     )
+
+#     return predictions
+
+def validate_criteria(
     criteria_result: dict[str, Any],
+    expected_criteria: list[str],
+    node_name: str,
 ) -> dict[str, dict[str, Any]]:
     """
-    Проверяет результат второй ноды.
+    Проверяет результат ноды с критериями.
 
-    Требования:
-    - присутствуют все восемь критериев;
-    - отсутствуют лишние критерии;
-    - названия критериев уникальны;
+    Проверяет:
+    - корректность списка criteria;
+    - точное количество критериев;
+    - отсутствие лишних критериев;
+    - отсутствие дубликатов;
+    - наличие всех ожидаемых критериев;
     - answer принимает только значения 0 или 1;
-    - mention является строкой;
-    - при answer=0 mention должен быть пустым.
+    - mention и reason являются строками;
+    - при answer=0 поле mention должно быть пустым.
     """
 
     criteria = criteria_result.get("criteria")
 
     if not isinstance(criteria, list):
         raise ValueError(
-            "Нода CardCriteriaModel не вернула список criteria."
+            f"{node_name}: отсутствует корректный список criteria."
         )
 
-    if len(criteria) != len(CARD_CRITERIA):
+    if len(criteria) != len(expected_criteria):
         raise ValueError(
-            f"Ожидалось {len(CARD_CRITERIA)} критериев, "
+            f"{node_name}: ожидалось {len(expected_criteria)} критериев, "
             f"получено {len(criteria)}."
         )
+
+    expected_names = {
+        normalize_category_name(name)
+        for name in expected_criteria
+    }
 
     predictions = {}
 
     for item in criteria:
         if not isinstance(item, dict):
             raise ValueError(
-                "Элемент criteria должен быть JSON-объектом."
+                f"{node_name}: элемент criteria должен быть JSON-объектом."
             )
 
-        name = str(item.get("name", "")).strip()
+        name = normalize_category_name(
+            str(item.get("name", ""))
+        )
 
         if not name:
             raise ValueError(
-                "В результате ноды обнаружен критерий без названия."
+                f"{node_name}: обнаружен критерий без названия."
             )
 
-        # if name not in CARD_CRITERIA:
-        #     raise ValueError(
-        #         f"Неизвестный критерий в результате ноды: {name}"
-        #     )
+        if name not in expected_names:
+            raise ValueError(
+                f"{node_name}: неизвестный критерий: {name}"
+            )
 
         if name in predictions:
             raise ValueError(
-                f"Обнаружен повторяющийся критерий: {name}"
+                f"{node_name}: обнаружен повторяющийся критерий: {name}"
             )
 
         answer = item.get("answer")
 
         if type(answer) is not int or answer not in {0, 1}:
             raise ValueError(
-                f"Некорректный answer для критерия '{name}': {answer}"
+                f"{node_name}: некорректный answer "
+                f"для критерия '{name}': {answer}"
             )
 
         mention = item.get("mention")
 
         if not isinstance(mention, str):
             raise ValueError(
-                f"Поле mention должно быть строкой: {name}"
+                f"{node_name}: поле mention должно быть строкой: {name}"
+            )
+
+        if answer == 0 and mention.strip():
+            raise ValueError(
+                f"{node_name}: mention должен быть пустым "
+                f"при answer=0: {name}"
             )
 
         reason = item.get("reason")
 
         if not isinstance(reason, str):
             raise ValueError(
-                f"Поле reason должно быть строкой: {name}"
+                f"{node_name}: поле reason должно быть строкой: {name}"
             )
 
         predictions[name] = {
@@ -228,14 +361,16 @@ def validate_card_criteria(
             "reason": reason,
         }
 
-    missing = set(CARD_CRITERIA) - set(predictions)
+    missing = expected_names - set(predictions)
 
-    # if missing:
-    #     raise ValueError(
-    #         f"Нода не вернула следующие критерии: {sorted(missing)}"
-    #     )
+    if missing:
+        raise ValueError(
+            f"{node_name}: отсутствуют критерии: {sorted(missing)}"
+        )
 
     return predictions
+
+
 
 
 # ============================================================
@@ -391,9 +526,10 @@ def evaluate_debit(
 def evaluate_criteria(
     predicted_criteria: dict[str, dict[str, Any]],
     source_result: Any,
+    criterion_names: list[str],
 ) -> dict:
     """
-    Сопоставляет предсказания второй ноды с Golden.
+    Сопоставляет предсказания ноды с Golden.
 
     Для каждого критерия сравниваются:
     - predicted_answer;
@@ -405,7 +541,7 @@ def evaluate_criteria(
 
     criteria_evaluation = {}
 
-    for criterion_name in CARD_CRITERIA:
+    for criterion_name in criterion_names:
         prediction = predicted_criteria[criterion_name]
 
         gold_result = extract_gold_answer(
@@ -441,17 +577,17 @@ def evaluate_criteria(
     return criteria_evaluation
 
 
-
 def evaluate_overall(
     debit_evaluation: dict,
     debit_card_cost_evaluation: dict,
     criteria_evaluation: dict,
 ) -> dict:
     """
-    Общая оценка десяти предсказаний:
+    Общая оценка всех 31 предсказаний:
     1. Определение типа карты.
-    2. Корректность финальной стоимости.
-    3. Восемь критериев Детской СберКарты.
+    2. Корректность финальной стоимости карты.
+    3. Семь критериев второй ноды.
+    4. Двадцать два критерия третьей ноды.
     """
 
     evaluations = [
@@ -460,6 +596,7 @@ def evaluate_overall(
         *criteria_evaluation.values(),
     ]
 
+    # Общая оценка возможна, только если все сравнения имеют gold-ответ.
     if any(
         item.get("status") not in {"correct", "incorrect"}
         for item in evaluations
@@ -469,23 +606,19 @@ def evaluate_overall(
             "overall_score": None,
         }
 
-    all_correct = all(
-        item["is_correct"]
-        for item in evaluations
-    )
+    all_correct = all(item["is_correct"] for item in evaluations)
 
     return {
         "status": "scored",
         "overall_score": int(all_correct),
         "debit_correct": debit_evaluation["is_correct"],
-        "debit_card_cost_correct": (
-            debit_card_cost_evaluation["is_correct"]
-        ),
+        "debit_card_cost_correct": debit_card_cost_evaluation["is_correct"],
         "criteria_correct": sum(
-            item["is_correct"]
-            for item in criteria_evaluation.values()
+            item["is_correct"] for item in criteria_evaluation.values()
         ),
-        "total_comparisons": 10,
+        "criteria_total": len(criteria_evaluation),
+        "total_correct": sum(item["is_correct"] for item in evaluations),
+        "total_comparisons": len(evaluations),
     }
 
 # ============================================================
@@ -496,13 +629,17 @@ def process_record(
     index: int,
     record: dict[str, Any],
 ) -> dict[str, Any]:
-    """Последовательно запускает две ноды с повторными попытками."""
+    """Последовательно запускает три ноды с повторными попытками."""
 
     record_id = record.get("id")
 
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
-            card_type_model, card_criteria_model = get_models()
+            (
+            card_type_model,
+            card_criteria_model,
+            card_add_criteria_model,
+            ) = get_models()
 
             # ------------------------------------------------
             # Нода 1: определение типа карты.
@@ -542,8 +679,25 @@ def process_record(
                 card_criteria_prediction
             )
 
-            predicted_criteria = validate_card_criteria(
-                card_criteria_dict
+            # predicted_criteria = validate_card_criteria(
+            #     card_criteria_dict
+            # )
+            card_add_criteria_prediction = card_add_criteria_model.classify(record)
+
+            card_add_criteria_dict = serialize_prediction(
+                card_add_criteria_prediction
+            )
+
+            predicted_criteria = validate_criteria(
+                card_criteria_dict,
+                CARD_CRITERIA,
+                "Нода 2",
+            )
+
+            predicted_additional_criteria = validate_criteria(
+                card_add_criteria_dict,
+                REMAINING_CRITERIA,
+                "Нода 3",
             )
 
             # ------------------------------------------------
@@ -562,15 +716,30 @@ def process_record(
                 source_result=source_result,
             )
 
+            # Оценка 7 критериев второй ноды
             criteria_evaluation = evaluate_criteria(
                 predicted_criteria=predicted_criteria,
                 source_result=source_result,
+                criterion_names=CARD_CRITERIA,
             )
+
+            # Оценка 22 критериев третьей ноды
+            additional_criteria_evaluation = evaluate_criteria(
+                predicted_criteria=predicted_additional_criteria,
+                source_result=source_result,
+                criterion_names=REMAINING_CRITERIA,
+            )
+
+            # Объединяем оценки обеих нод
+            all_criteria_evaluation = {
+                **criteria_evaluation,
+                **additional_criteria_evaluation,
+            }
 
             overall_evaluation = evaluate_overall(
                 debit_evaluation=debit_evaluation,
                 debit_card_cost_evaluation=debit_card_cost_evaluation,
-                criteria_evaluation=criteria_evaluation,
+                criteria_evaluation=all_criteria_evaluation,
             )
 
             if attempt > 1:
@@ -588,18 +757,20 @@ def process_record(
                 "id": record_id,
                 "status": "success",
                 "attempts": attempt,
-
                 "prediction": {
                     "card_type": card_type_dict,
                     "card_criteria": card_criteria_dict,
+                    "card_add_criteria": card_add_criteria_dict,
                 },
-
                 "predicted_card_type": predicted_card_type,
                 "predicted_criteria": predicted_criteria,
+                "predicted_additional_criteria": predicted_additional_criteria,
 
                 "debit_evaluation": debit_evaluation,
                 "criteria_evaluation": criteria_evaluation,
+                "additional_criteria_evaluation": additional_criteria_evaluation,
                 "overall_evaluation": overall_evaluation,
+
                 "predicted_debit_card_cost": predicted_debit_card_cost,
                 "debit_card_cost_evaluation": debit_card_cost_evaluation,
 
@@ -643,6 +814,8 @@ def process_record(
                     "overall_evaluation": None,
                     "predicted_debit_card_cost": None,
                     "debit_card_cost_evaluation": None,
+                    "predicted_additional_criteria": None,
+                    "additional_criteria_evaluation": None,
                     "source_result": record.get("result"),
                     "dialog": record.get("dialog"),
                     "error": f"{type(exc).__name__}: {exc}",
@@ -766,12 +939,16 @@ def calculate_debit_card_cost_metrics(
     }
 
 
-def calculate_criteria_metrics(results: list[dict]) -> dict:
-    """Рассчитывает отдельные метрики для каждого из восьми критериев."""
+def calculate_criteria_metrics(
+    results: list[dict],
+    criterion_names: list[str],
+    evaluation_field: str,
+) -> dict:
+    """Рассчитывает отдельные метрики для каждого критерия."""
 
     metrics = {}
 
-    for criterion_name in CARD_CRITERIA:
+    for criterion_name in criterion_names:
         scored_pairs = []
         status_counts = Counter()
 
@@ -780,7 +957,7 @@ def calculate_criteria_metrics(results: list[dict]) -> dict:
                 continue
 
             evaluation = (
-                item.get("criteria_evaluation") or {}
+                item.get(evaluation_field) or {}
             ).get(criterion_name)
 
             if not evaluation:
@@ -887,7 +1064,11 @@ def collect_errors(results: list[dict]) -> list[dict]:
             "golden": item.get("source_result"),
             "prediction": item.get("prediction"),
             "criteria_evaluation": item.get("criteria_evaluation"),
+            "additional_criteria_evaluation": item.get(
+                "additional_criteria_evaluation"
+            ),
             "overall_evaluation": overall,
+            "debit_evaluation": item.get("debit_evaluation"),
             "debit_card_cost_evaluation": cost_evaluation,
         })
 
@@ -929,6 +1110,7 @@ def update_run_log(run_info: dict[str, Any]) -> None:
         "errors": run_info["errors"],
         "debit_metrics": run_info["debit_metrics"],
         "criteria_metrics": run_info["criteria_metrics"],
+        "additional_criteria_metrics": run_info["additional_criteria_metrics"],
         "overall_metrics": run_info["overall_metrics"],
         "debit_card_cost_metrics": run_info["debit_card_cost_metrics"],
         "run_file": run_info["run_file"],
@@ -997,7 +1179,20 @@ def run_evaluation(
 
     debit_metrics = calculate_debit_metrics(results)
     debit_card_cost_metrics = calculate_debit_card_cost_metrics(results)
-    criteria_metrics = calculate_criteria_metrics(results)
+    
+    # Метрики 7 критериев второй ноды
+    criteria_metrics = calculate_criteria_metrics(
+        results=results,
+        criterion_names=CARD_CRITERIA,
+        evaluation_field="criteria_evaluation",
+    )
+
+    # Метрики 22 критериев третьей ноды
+    additional_criteria_metrics = calculate_criteria_metrics(
+        results=results,
+        criterion_names=REMAINING_CRITERIA,
+        evaluation_field="additional_criteria_evaluation",
+    )
     overall_metrics = calculate_overall_metrics(results)
 
     finished_at = datetime.now().astimezone()
@@ -1015,6 +1210,7 @@ def run_evaluation(
 
         "debit_metrics": debit_metrics,
         "criteria_metrics": criteria_metrics,
+        "additional_criteria_metrics": additional_criteria_metrics,
         "overall_metrics": overall_metrics,
         "debit_card_cost_metrics": debit_card_cost_metrics,
 
@@ -1023,13 +1219,14 @@ def run_evaluation(
             "дебетовой карты. debit_card_cost_metrics содержит отдельные "
             "бинарные метрики первой ноды по корректности финальной "
             "стоимости дебетовой карты. criteria_metrics содержит отдельные "
-            "бинарные метрики второй ноды по каждому из восьми критериев "
-            "Детской СберКарты. overall_metrics показывает долю записей, "
-            "в которых определение типа карты и все восемь предсказаний "
-            "второй ноды совпали с Golden. Метрики стоимости не входят "
-            "в overall_metrics и рассчитываются отдельно."
+            "бинарные метрики второй ноды по каждому из семи критериев "
+            "Детской СберКарты. additional_criteria_metrics содержит "
+            "бинарные метрики третьей ноды по каждому из 22 оставшихся "
+            "критериев. overall_metrics показывает долю записей, в которых "
+            "все 31 сравнение (тип карты, стоимость и 29 критериев) "
+            "совпало с Golden. Записи без полной оценки всех 31 сравнений "
+            "не входят в знаменатель overall_accuracy."
         ),
-
         "results": results,
     }
 
@@ -1098,6 +1295,30 @@ def run_evaluation(
                 metric.get(metric_name),
             )
 
+        logging.info("-" * 50)
+        logging.info("МЕТРИКИ ОСТАЛЬНЫХ КРИТЕРИЕВ (ТРЕТЬЯ НОДА)")
+
+        for criterion_name, metric in additional_criteria_metrics.items():
+            logging.info("Критерий: %s", criterion_name)
+
+            for metric_name in (
+                "total",
+                "tp",
+                "fp",
+                "tn",
+                "fn",
+                "unscored",
+                "accuracy",
+                "precision",
+                "recall",
+                "f1",
+            ):
+                logging.info(
+                    "  %s: %s",
+                    metric_name,
+                    metric.get(metric_name),
+                )
+
     logging.info("-" * 50)
     logging.info("МЕТРИКИ КОРРЕКТНОСТИ ФИНАЛЬНОЙ СТОИМОСТИ ДЕБЕТОВОЙ КАРТЫ")
 
@@ -1120,7 +1341,7 @@ def run_evaluation(
         )
 
     logging.info("-" * 50)
-    logging.info("ОБЩАЯ ОЦЕНКА ПО ВСЕМ ДЕСЯТИ ПРЕДСКАЗАНИЯМ")
+    logging.info("ОБЩАЯ ОЦЕНКА ПО ВСЕМ 31 ПРЕДСКАЗАНИЯМ")
 
     for metric in (
         "total",
