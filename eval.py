@@ -1195,15 +1195,45 @@ def run_evaluation(
     )
 
     # Временно
+
+    # Диагностика Golden для проблемного критерия
     criterion_name = (
         "Сотрудник сказал, если карта/Сберкарта "
         "заблокирована/не используется клиентом необходимо закрыть ее счет"
     )
 
     logging.info(
-        "Статусы проблемного критерия: %s",
+        "Статусы Golden для критерия '%s': %s",
+        criterion_name,
         additional_criteria_metrics[criterion_name]["evaluation_statuses"],
     )
+
+    # Проверяем названия критериев непосредственно в Golden
+    for item in results:
+        if item.get("status") != "success":
+            continue
+
+        source_result = item.get("source_result")
+
+        if isinstance(source_result, list):
+            names = [
+                x.get("name")
+                for x in source_result
+                if isinstance(x, dict)
+                and (
+                    "заблокирована" in str(x.get("name", "")).lower()
+                    or "не используется" in str(x.get("name", "")).lower()
+                )
+            ]
+
+            if names:
+                logging.info(
+                    "Пример названия критерия в Golden (id=%s): %s",
+                    item.get("id"),
+                    names,
+                )
+                break
+
 
 
     overall_metrics = calculate_overall_metrics(results)
@@ -1308,29 +1338,29 @@ def run_evaluation(
                 metric.get(metric_name),
             )
 
-        logging.info("-" * 50)
-        logging.info("МЕТРИКИ ОСТАЛЬНЫХ КРИТЕРИЕВ (ТРЕТЬЯ НОДА)")
+    logging.info("-" * 50)
+    logging.info("МЕТРИКИ ОСТАЛЬНЫХ КРИТЕРИЕВ (ТРЕТЬЯ НОДА)")
 
-        for criterion_name, metric in additional_criteria_metrics.items():
-            logging.info("Критерий: %s", criterion_name)
+    for criterion_name, metric in additional_criteria_metrics.items():
+        logging.info("Критерий: %s", criterion_name)
 
-            for metric_name in (
-                "total",
-                "tp",
-                "fp",
-                "tn",
-                "fn",
-                "unscored",
-                "accuracy",
-                "precision",
-                "recall",
-                "f1",
-            ):
-                logging.info(
-                    "  %s: %s",
-                    metric_name,
-                    metric.get(metric_name),
-                )
+        for metric_name in (
+            "total",
+            "tp",
+            "fp",
+            "tn",
+            "fn",
+            "unscored",
+            "accuracy",
+            "precision",
+            "recall",
+            "f1",
+        ):
+            logging.info(
+                "  %s: %s",
+                metric_name,
+                metric.get(metric_name),
+            )
 
     logging.info("-" * 50)
     logging.info("МЕТРИКИ КОРРЕКТНОСТИ ФИНАЛЬНОЙ СТОИМОСТИ ДЕБЕТОВОЙ КАРТЫ")
