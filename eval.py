@@ -165,7 +165,13 @@ def serialize_prediction(prediction: Any) -> dict:
 import re
 
 def normalize_category_name(name: str) -> str:
-    return re.sub(r"\s+", " ", name).strip().casefold()
+    """Нормализует название критерия для сравнения."""
+
+    return re.sub(
+        r"\s+",
+        " ",
+        name,
+    ).strip().casefold()
 
 # ============================================================
 # PREDICTION VALIDATION
