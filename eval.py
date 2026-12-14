@@ -1320,16 +1320,12 @@ def run_evaluation(
     # --------------------------------------------------------
 
     group_metrics = calculate_group_metrics({
-        "Тип карты и стоимость дебетовой карты": [
+        "Все 31 критерия": [
             debit_metrics,
             debit_card_cost_metrics,
+            *criteria_metrics.values(),
+            *additional_criteria_metrics.values(),
         ],
-        "Критерии Детской СберКарты": list(
-            criteria_metrics.values()
-        ),
-        "Остальные критерии": list(
-            additional_criteria_metrics.values()
-        ),
     })
 
     # Временно
